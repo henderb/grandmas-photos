@@ -1,0 +1,295 @@
+{{define "top"}}<!doctype html>
+<html lang="en"{{if .Big}} class="big"{{end}}>
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<title>{{.Title}}</title>
+<meta name="htmx-config" content='{"allowEval":false,"includeIndicatorStyles":false,"historyCacheSize":0,"scrollIntoViewOnBoost":false}'>
+<link rel="stylesheet" href="/static/app.css">
+<script src="/static/htmx.min.js" defer></script>
+<script src="/static/app.js" defer></script>
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="/">{{app}}</a>
+  <nav>
+    <a href="/"{{if eq .Tab "photos"}} aria-current="page"{{end}}>Photos</a>
+    <a href="/folders"{{if eq .Tab "folders"}} aria-current="page"{{end}}>My folders</a>
+    <a href="/sticks"{{if or (eq .Tab "sticks") (eq .Tab "naming")}} aria-current="page"{{end}}>My sticks</a>
+    <a href="/settings"{{if eq .Tab "settings"}} aria-current="page"{{end}}>Settings</a>
+  </nav>
+</header>
+{{if ne .Tab "naming"}}<div id="status" hx-get="/status" hx-trigger="load" hx-swap="outerHTML"></div>{{end}}
+<main>{{end}}
+
+{{define "bottom"}}</main>
+<div id="viewer"></div>
+</body></html>{{end}}
+
+{{define "home"}}{{template "top" .}}
+<form class="search" action="/" role="search">
+  <label for="q">What are you looking for?</label>
+  <div class="searchbox">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5 21 21"/></svg>
+    <input id="q" name="q" type="search" value="{{.Q}}" placeholder="Christmas 2015, beach, Emma, stick 3…" autocomplete="off" spellcheck="false" autofocus
+      hx-get="/photos" hx-trigger="input changed delay:350ms" hx-target="#results" hx-sync="this:replace">
+  </div>
+</form>
+{{with .Body}}
+<div class="chips">
+  {{if .OnThisDay}}<a class="chip" href="/?q=on+this+day">On this day</a>{{end}}
+  <a class="chip" href="/?q=favorites">♥ Favorites</a>
+  <a class="chip" href="/?q=christmas">Christmas</a>
+  <a class="chip" href="/?q=videos">Videos</a>
+  <a class="chip" href="/?q=all+photos">All my photos</a>
+</div>
+<section id="results" aria-live="polite">{{template "results" .Results}}</section>
+{{end}}
+{{template "bottom" .}}{{end}}
+
+{{define "results"}}
+{{if .NoPhotosAtAll}}
+<div class="empty" hx-get="/photos" hx-trigger="every 3s" hx-target="#results">
+  <h2>Let’s find your photos</h2>
+  <p>Plug in one of your memory sticks. I’ll look through it and remember what’s on it, even after you put it away.</p>
+  <p>I’m also looking through the photos on this computer.</p>
+</div>
+{{else if .Shelf}}
+<h1>Your photos by year</h1>
+<div class="shelf">{{range .Shelf}}<a class="yearcard" href="/?q={{.Year}}">
+  <span class="cover n{{len .Covers}}">{{range .Covers}}<img src="/thumb/{{.}}" alt="" loading="lazy">{{end}}</span>
+  <b>{{.Year}}</b> <span>{{plural .Count "photo"}}</span></a>{{end}}</div>
+{{else}}
+{{if and .First (not .Folder)}}
+<div class="found">
+  <h1>{{if .Total}}{{plural .Total "photo"}}{{else if .Smart}}No names or notes match{{else}}No photos found{{end}}{{range $i, $l := .Labels}}<span class="label">{{$l}}</span>{{end}}</h1>
+  {{if and .Total (gt .Total 1)}}<button class="button" data-slideshow>▶ Slide show</button>{{end}}
+  {{if .Before}}<a class="button" href="/?q={{.Before}}">‹ {{.Before}}</a>{{end}}
+  {{if .After}}<a class="button" href="/?q={{.After}}">{{.After}} ›</a>{{end}}
+  <a class="button" href="/">All years</a>
+</div>
+{{if gt (len .Months) 1}}<div class="chips months">{{range .Months}}<a class="chip" href="/?q={{q .Q}}">{{.Name}}</a>{{end}}</div>{{end}}
+{{if .Fixed}}<p class="hint">I looked for {{range $i, $w := .Fixed}}{{if $i}}, {{end}}<b>{{$w}}</b>{{end}} instead.</p>{{end}}
+{{if and (not .Total) .Q (not .Smart)}}<p class="hint">Try fewer words, or just a year or a place.</p>{{end}}
+{{if .SmartInstead}}<p class="hint"><button class="button" hx-get="/photos/smart?q={{q .Q}}" hx-target="#results">Find ones that look like “{{.Smart}}”</button></p>{{end}}
+{{end}}
+{{if .First}}<div class="grid">{{end}}
+{{template "tiles" .}}
+{{if .Next}}<div class="more" hx-get="/photos?q={{q .Q}}&from={{.Next}}" hx-trigger="intersect once rootMargin:1200px" hx-swap="outerHTML">Loading more…</div>{{else}}<i class="fill"></i>{{end}}
+{{if .First}}</div>{{end}}
+{{if and .First .Smart (not .SmartInstead)}}<div class="smart" hx-get="/photos/smart?q={{q .Q}}" hx-trigger="load" hx-swap="outerHTML"><p class="hint">Looking for photos that look like “{{.Smart}}”…</p></div>{{end}}
+{{end}}{{end}}
+
+{{define "folders"}}{{template "top" .}}{{with .Body}}
+{{if .Top}}
+<div class="pagehead"><h1>My folders</h1><a class="button" href="/tidy">Tidy the desktop</a></div>
+{{if .Cloud}}<p class="hint">{{plural .Cloud "photo"}} can’t be shown yet, because only OneDrive has them. To bring them here, right-click their folder in Windows and choose “Always keep on this device”.</p>{{end}}
+{{if .Folders}}{{template "foldercards" .Folders}}{{else}}<div class="empty"><p>I haven’t found any folders with photos on this computer yet.</p></div>{{end}}
+{{if .Sticks}}<h2 class="gap">On your sticks</h2><div class="shelf">{{range .Sticks}}<a class="yearcard" href="/folders?s={{.ID}}&at=">
+  <span class="cover n{{len .Covers}}">{{range $i, $c := .Covers}}{{if lt $i 3}}<img src="/thumb/{{$c}}" alt="">{{end}}{{end}}</span>
+  <span class="onstick">{{stick .Colour .Number}}<strong>{{if .Name}}{{.Name}}{{else}}{{.Title}}{{end}}</strong></span></a>{{end}}</div>{{end}}
+{{else}}
+<p class="crumbs">{{range .Crumbs}}<a class="button" href="{{.Link}}">‹ {{.Name}}</a> {{end}}</p>
+<div class="found"><h1>{{.Here.Name}}<span class="label">{{plural .Here.Count "photo"}}</span></h1>
+  {{if gt .Results.Total 1}}<button class="button" data-slideshow>▶ Slide show</button>{{end}}
+  {{if .CanLeaveOut}}<form method="post" action="/folders/leaveout" data-confirm="Leave out “{{.Here.Name}}”? Its pictures won’t show here any more. Nothing is deleted, and you can undo this in Settings."><input type="hidden" name="s" value="{{.Here.Source}}"><input type="hidden" name="at" value="{{.Here.Path}}"><button class="button">Leave this folder out</button></form>{{end}}
+</div>
+{{if .Folders}}{{template "foldercards" .Folders}}{{end}}
+{{if .Results.Total}}<section id="results">{{template "results" .Results}}</section>{{end}}
+{{end}}{{end}}{{template "bottom" .}}{{end}}
+
+{{define "tidy"}}{{template "top" .}}{{with .Body}}
+<form class="sheet" method="post" action="/tidy">
+  <h1>Tidy the desktop</h1>
+  <p>This moves photo folders from the desktop into Pictures, in a folder called “From the desktop”. You’ll still find them all under My folders here.</p>
+  {{if .OneDrive}}<p class="trouble">OneDrive is looking after both the desktop and Pictures, so moving folders tidies the desktop but doesn’t give OneDrive less to do. Turning that off is done in OneDrive’s own settings.</p>{{end}}
+  {{if .Said}}<p class="trouble calm" role="status">{{.Said}}</p>{{end}}
+  {{if .Folders}}<div class="ticks">{{range .Folders}}<label class="check"><input type="checkbox" name="folder" value="{{.Name}}" checked> {{.Name}} <span class="howmany">{{plural .Count "photo"}}</span></label>{{end}}</div>
+  <div class="actions"><button class="button main">Move the ticked ones</button><a class="button" href="/folders">Never mind</a></div>
+  {{else}}<p>There are no photo folders on the desktop now.</p><div class="actions"><a class="button" href="/folders">Back to my folders</a></div>{{end}}
+</form>
+{{if .Moved}}<form class="sheet small" method="post" action="/tidy/back"><p>Changed your mind? <button class="button">Put {{if eq .Moved 1}}it{{else}}them{{end}} back on the desktop</button></p></form>{{end}}
+{{end}}{{template "bottom" .}}{{end}}
+
+{{define "foldercards"}}<div class="shelf">{{range .}}<a class="yearcard" href="{{.Link}}">
+  <span class="cover n{{len .Covers}}">{{range .Covers}}<img src="/thumb/{{.}}" alt="" loading="lazy">{{end}}</span>
+  <strong>{{.Name}}</strong><span class="howmany">{{plural .Count "photo"}}{{if .Subs}}, {{plural .Subs "folder"}}{{end}}</span></a>{{end}}</div>{{end}}
+
+{{define "tiles"}}{{$list := .List}}{{range .Tiles}}
+{{if .Heading}}<i class="fill"></i><h2 class="month">{{.Heading}}</h2>{{end}}
+<button class="tile" style="--r:{{.Ratio}}" hx-get="/view/{{.ID}}?list={{q $list}}" hx-target="#viewer" data-id="{{.ID}}" aria-label="{{if eq .Kind "video"}}Video{{else}}Photo{{end}}, {{when .Photo}}{{if .Note}}, {{.Note}}{{end}}">
+  {{if .OK}}<img src="/thumb/{{.Hash}}" alt="" loading="lazy">{{else}}<span class="nopic">{{if eq .Kind "video"}}Video{{else}}No picture{{end}}</span>{{end}}
+  {{if eq .Kind "video"}}<span class="play">▶</span>{{end}}
+  {{if .Fav}}<span class="heart">♥</span>{{end}}
+  {{if and .Sticks (not .OnPC)}}{{with index .Sticks 0}}<span class="on">{{stick .Colour .Number}}</span>{{end}}{{end}}
+</button>{{end}}{{end}}
+
+{{define "smart"}}<div class="smart">
+{{if .Failed}}<p class="hint">I couldn’t reach the family server to look for more, so these are just the ones I know about.</p>
+{{else if .R.Total}}<h2>These look something like “{{.R.Smart}}”</h2><div class="grid">{{template "tiles" .R}}<i class="fill"></i></div>
+{{else}}<p class="hint">I didn’t find any others that look like “{{.R.Smart}}”.</p>{{end}}
+</div>{{end}}
+
+{{define "viewer"}}
+<div class="viewer" role="dialog" aria-label="Photo" data-id="{{.ID}}" tabindex="-1">
+  <div class="stage">
+    <button class="back" data-close>← Back</button>
+    {{if .Total}}<span class="count">{{commas .Pos}} of {{commas .Total}}</span>{{end}}
+    <div class="frame">
+    {{if eq .Kind "video"}}
+      <video controls preload="metadata" src="/full/{{.ID}}"{{if .OK}} poster="/{{if .HasPreview}}preview{{else}}thumb{{end}}/{{.Hash}}"{{end}}></video>
+    {{else if .OK}}
+      <img class="photo" src="/{{if .HasPreview}}preview{{else}}thumb{{end}}/{{.Hash}}" alt="{{.Note}}" data-full="/full/{{.ID}}" draggable="false">
+    {{else}}<p class="nopic">This picture seems to be damaged, so I can’t show it.</p>{{end}}
+    </div>
+    {{if .Prev}}<button class="step prev" hx-get="/view/{{.Prev}}?list={{q .List}}" hx-target="#viewer" aria-label="Photo before">‹</button>{{end}}
+    {{if .Next}}<button class="step next" hx-get="/view/{{.Next}}?list={{q .List}}" hx-target="#viewer" aria-label="Next photo">›</button>{{end}}
+  </div>
+  <aside>
+    <h2 id="when">{{.When}}</h2>
+    {{if .Place}}<p class="place">{{.Place}}</p>{{end}}
+    {{if .People}}<p class="people">{{.People}}</p>{{end}}
+    {{with .InFolder}}<p>In the folder <a href="{{.Link}}"><b>{{.Name}}</b></a></p>{{end}}
+    {{template "where" .Where}}
+    <div class="actions">
+      {{template "fav" .Photo}}
+      {{if and .OK (ne .Kind "video")}}<button class="button" data-zoom>Make it bigger</button><button class="button" data-print>Print</button>{{end}}
+    </div>
+    <label class="note">Who or what is this?
+      <textarea name="note" rows="3" placeholder="Write it here and you can search for it later" hx-post="/view/{{.ID}}/note" hx-trigger="input changed delay:700ms, change" hx-target="next .saved" hx-sync="this:queue last">{{.Note}}</textarea>
+      <span class="saved" aria-live="polite"></span>
+    </label>
+    <details class="fix"><summary>Is the date wrong?</summary>
+      <form hx-post="/view/{{.ID}}/date" hx-target="next .saved"><input type="date" name="date" value="{{.DateInput}}" aria-label="Correct date"> <button class="button">Change it</button></form><span class="saved" aria-live="polite"></span>
+    </details>
+  </aside>
+</div>{{end}}
+
+{{define "newdate"}}Changed<h2 id="when" hx-swap-oob="true">{{.}}</h2>{{end}}
+
+{{define "fav"}}<button class="button fav" aria-pressed="{{.Fav}}" hx-post="/view/{{.ID}}/fav" hx-swap="outerHTML">{{if .Fav}}♥ A favorite{{else}}♡ Add to favorites{{end}}</button>{{end}}
+
+{{define "said"}}{{.}}{{end}}
+
+{{define "where"}}
+<div class="where {{if or .OnPC .Here}}here{{else}}away{{end}}" id="where" hx-get="/view/{{.PhotoID}}/where?v={{.Version}}" hx-trigger="every 2s" hx-swap="outerHTML" data-here="{{if or .OnPC .Here .OnImmich}}1{{end}}">
+  {{$thing := "photo"}}{{if eq .Kind "video"}}{{$thing = "video"}}{{end}}
+  {{if .OnPC}}
+    <h3>It’s on this computer</h3>
+    <button class="button" hx-post="/view/{{.PhotoID}}/folder" hx-target="next .saved">Show me the file</button>
+    {{if eq .Kind "video"}}<button class="button" hx-post="/view/{{.PhotoID}}/open" hx-target="next .saved">Play in Windows</button>{{end}}<span class="saved"></span>
+  {{else if .Here}}
+    <div class="which">{{stick .Here.Colour .Here.Number}}</div>
+    <h3>✓ {{.Here.Title}} is plugged in</h3>
+    <button class="button main" hx-post="/view/{{.PhotoID}}/save" hx-target="next .saved">Save it to this computer</button>
+    {{if eq .Kind "video"}}<button class="button" hx-post="/view/{{.PhotoID}}/open" hx-target="next .saved">Play in Windows</button>{{end}}<span class="saved" aria-live="polite"></span>
+  {{else if .Get}}
+    <div class="which">{{stick .Get.Colour .Get.Number}}</div>
+    <h3>Get {{.Get.Title}}{{if .Get.Named}}, the {{.Get.Colour}} one{{end}}</h3>
+    {{if .Get.Name}}<p>It’s called “{{.Get.Name}}”.</p>{{end}}
+    {{if .Get.KeptIn}}<p>You keep it here: <b>{{.Get.KeptIn}}</b></p>{{end}}
+    {{if .OnImmich}}<p>Or don’t get up. The family server has the full-size {{$thing}}.</p><button class="button main" hx-post="/view/{{.PhotoID}}/save" hx-target="next .saved">Save it to this computer</button><span class="saved" aria-live="polite"></span>
+    {{else}}<p>Plug it in and the full-size {{$thing}} will be ready here.</p>{{end}}
+  {{else}}<h3>I don’t know where this {{$thing}} is now</h3><p>It has been moved or deleted since I last saw it.</p>{{end}}
+  {{if .Also}}<p class="also">It’s also on {{range $i, $s := .Also}}{{if $i}}, {{end}}{{$s.Title}}{{if $s.Named}} ({{$s.Colour}}){{end}}{{end}}.</p>{{end}}
+</div>{{end}}
+
+{{define "status"}}<div id="status" data-arrivals="{{.Arrivals}}" hx-get="/status?v={{.Version}}" hx-trigger="every 2s" hx-swap="outerHTML" aria-live="polite">{{.HTML}}</div>{{end}}
+
+{{define "notices"}}{{range .}}
+{{if not .IsStick}}<div class="notice quiet"><p>Looking through the photos on this computer. <span hx-get="/progress/{{.ID}}" hx-trigger="load, every 1s"></span></p></div>
+{{else}}<div class="notice{{if .New}} new{{else if not .Working}} done{{end}}">
+  {{if .Number}}{{stick .Colour .Number}}{{end}}
+  <div>
+  {{if not .Number}}<h2>{{if .Working}}Looking through this stick{{else}}There are no photos on this stick{{end}}</h2>
+  {{else if .New}}<h2>This is a new one. I’ll call it Stick {{.Number}}.</h2><p>Put a sticker on it and write a big <b>{{.Number}}</b>.</p>
+  {{else if .Working}}<h2>{{if .Copying}}Copying {{.Title}} to this computer{{else}}Looking through {{.Title}}{{end}}</h2>
+  {{else}}<h2>{{.Title}} is done</h2>{{end}}
+  {{if .Working}}<p>Please leave it plugged in. <span hx-get="/progress/{{.ID}}" hx-trigger="load, every 1s"></span></p>
+  {{else if not .Number}}<p>I won’t keep track of this one. You can unplug it whenever you like.</p>
+  {{else if .Done}}<p>{{.Done}} You can unplug it whenever you like.</p>{{end}}
+  </div>
+  {{if .New}}<a class="button main" href="/sticks/{{.ID}}">Tell me about it</a>
+  {{else if and .Number (not .Working)}}<a class="button" href="/?q=stick+{{.Number}}">See its photos</a>{{end}}
+</div>{{end}}{{end}}{{end}}
+
+{{define "progress"}}{{if .Total}}{{commas .Done}} of {{commas .Total}} <progress max="{{.Total}}" value="{{.Done}}"></progress>{{else}}Counting…{{end}}{{end}}
+
+{{define "sticks"}}{{template "top" .}}
+<div class="pagehead"><h1>My sticks</h1>{{if .Body}}<a class="button" href="/sticks/labels">Print stickers and a list</a>{{end}}</div>
+{{if not .Body}}<div class="empty"><h2>No sticks yet</h2><p>Plug one in. I’ll give it a number and remember every photo on it.</p></div>{{end}}
+<div class="cards">
+{{range .Body}}<article class="card{{if .Here}} here{{end}}">
+  <header>{{stick .Colour .Number}}<div><h2>{{if .Name}}{{.Name}}{{else}}{{.Title}}{{end}}</h2>
+    {{if .Here}}<p class="ok">✓ Plugged in now</p>{{else if .KeptIn}}<p>Kept here: <b>{{.KeptIn}}</b></p>{{else}}<p>Last plugged in {{ago .LastSeen}}</p>{{end}}</div></header>
+  <a class="covers" href="/?q=stick+{{.Number}}" aria-label="See the photos on {{.Title}}">{{range .Covers}}<img src="/thumb/{{.}}" alt="">{{else}}<span>No photos on this one</span>{{end}}</a>
+  <p>{{if .Photos}}{{plural .Photos "photo"}}{{end}}{{if .Videos}}{{if .Photos}} and {{end}}{{plural .Videos "video"}}{{end}}{{if .From}}, {{if eq .From .To}}from {{.From}}{{else}}{{.From}} to {{.To}}{{end}}{{end}}</p>
+  <footer><a class="button main" href="/?q=stick+{{.Number}}">See its photos</a><a class="button" href="/sticks/{{.ID}}">Change name or color</a>
+  {{if and .Here .NotOnPC (not .Busy)}}<form method="post" action="/sticks/{{.ID}}/copy"><button class="button">Keep a safe copy on this computer</button></form>{{end}}</footer>
+</article>{{end}}
+</div>
+{{template "bottom" .}}{{end}}
+
+{{define "editstick"}}{{template "top" .}}{{$b := .Body}}
+<form class="sheet" method="post" action="/sticks/{{.Body.ID}}">
+  <div class="sheethead">{{stick .Body.Colour .Body.Number}}<h1>{{.Body.Title}}</h1></div>
+  <fieldset><legend>What color is it?</legend><div class="swatches">
+    {{range colors}}<label><input type="radio" name="color" value="{{.}}"{{if eq . $b.Colour}} checked{{end}}>{{stick . $b.Number}}<span>{{.}}</span></label>{{end}}
+  </div></fieldset>
+  <label class="field">What’s on it?<input name="name" maxlength="80" value="{{.Body.Name}}" placeholder="Hawaii and Emma’s wedding"></label>
+  <label class="field">Where do you keep it?<input name="kept" maxlength="80" value="{{.Body.KeptIn}}" placeholder="Kitchen drawer"></label>
+  <div class="actions"><button class="button main">Save</button><a class="button" href="/sticks">Never mind</a></div>
+</form>
+{{if .Body.Named}}<form class="sheet small" method="post" action="/sticks/{{.Body.ID}}/forget" data-confirm="Forget {{.Body.Title}}? Its photos won’t show up here any more. Nothing on the stick itself is deleted.">
+  <p>Lost it, or gave it away? <button class="button">Forget this stick</button></p></form>{{end}}
+{{template "bottom" .}}{{end}}
+
+{{define "labels"}}{{template "top" .}}
+<div class="pagehead noprint"><h1>Stickers and list</h1><button class="button main" data-printpage>Print</button><a class="button" href="/sticks">← Back to my sticks</a></div>
+<div class="stickers">{{range .Body}}<div class="sticker" style="--c:{{.Colour}}"><b>{{.Number}}</b></div>{{end}}</div>
+<table class="list"><thead><tr><th>Stick</th><th>Color</th><th>What’s on it</th><th>Years</th><th>Photos</th><th>Kept here</th></tr></thead>
+<tbody>{{range .Body}}<tr><td><b>{{.Number}}</b></td><td>{{if .Named}}{{.Colour}}{{end}}</td><td>{{.Name}}</td><td>{{if .From}}{{.From}}{{if ne .From .To}} to {{.To}}{{end}}{{end}}</td><td>{{commas .Photos}}</td><td>{{.KeptIn}}</td></tr>{{end}}</tbody></table>
+{{template "bottom" .}}{{end}}
+
+{{define "settings"}}{{template "top" .}}{{with .Body}}
+<div class="pagehead"><h1>Settings</h1></div>
+<form class="sheet" method="post" action="/settings">
+  <fieldset><legend>Size of the words</legend><div class="choices">
+    <label><input type="radio" name="text" value=""{{if ne .Text "big"}} checked{{end}}> Normal</label>
+    <label class="bigword"><input type="radio" name="text" value="big"{{if eq .Text "big"}} checked{{end}}> Bigger</label></div></fieldset>
+  <label class="field">Folders on this computer to look in, one on each line<textarea name="folders" rows="4" spellcheck="false">{{.Folders}}</textarea></label>
+  <label class="field">Private words. Any folder or picture with one of these in its name is left out<textarea name="words" rows="2" spellcheck="false">{{.Words}}</textarea></label>
+  <label class="field">Folders left out, one on each line. Take a line away to bring that folder back<textarea name="leftout" rows="3" spellcheck="false">{{.LeftOut}}</textarea></label>
+  <div class="actions"><button class="button main">Save</button></div>
+</form>
+<form class="sheet small" method="post" action="/look"><p>Missing something? <button class="button">Look through everything again</button></p></form>
+
+<section class="sheet" id="immich">
+  <h2>Family photo server (Immich)</h2>
+  <p>Photos are sent there slowly in the background, and its picture search helps find things here. This never deletes anything from the server.</p>
+  {{if .Trouble}}<p class="trouble" role="alert">{{.Trouble}}</p>{{end}}
+  {{if .Immich.On}}{{template "immichstatus" .Immich}}{{end}}
+  <details{{if or .Trouble (not .Immich.On)}} open{{end}}><summary>{{if .Immich.On}}Change this{{else}}Set it up{{end}}</summary>
+  <form method="post" action="/settings/immich">
+    <label class="field">Immich address<input name="url" value="{{.Immich.Config.URL}}" placeholder="https://photos.example.com" spellcheck="false" autocomplete="off"></label>
+    <label class="field">API key<input name="key" type="password" autocomplete="off" placeholder="{{if .Immich.On}}Leave empty to keep the one you have{{else}}Paste it here{{end}}"></label>
+    <p class="fine">Make a key in Immich under Account Settings, API Keys. It needs: {{.Permissions}}.</p>
+    <label class="check"><input type="checkbox" name="send" value="1"{{if or .Immich.Config.Send (not .Immich.On)}} checked{{end}}> Send photos to the server</label>
+    <label class="field">How fast<select name="speed">
+      <option value="300"{{if eq .Immich.Config.KBps 300}} selected{{end}}>Gently (about 7,000 photos a day)</option>
+      <option value="1000"{{if eq .Immich.Config.KBps 1000}} selected{{end}}>Quicker</option>
+      <option value="0"{{if and .Immich.On (eq .Immich.Config.KBps 0)}} selected{{end}}>As fast as possible</option></select></label>
+    <div class="actions"><button class="button main">Save and connect</button></div>
+  </form>
+  {{if .Immich.On}}<form method="post" action="/settings/immich/off" data-confirm="Stop using the family server? Photos already there will stay there."><button class="button">Disconnect</button></form>{{end}}
+  </details>
+</section>
+<p class="fine foot">Version {{.Version}}. The catalog and previews are kept in {{.Dir}}. Your photos are never changed or deleted, and only ever moved if you use “Tidy the desktop”. Place names from GeoNames.org (CC BY 4.0). Lettering is Atkinson Hyperlegible Next by the Braille Institute (OFL).</p>
+{{end}}{{template "bottom" .}}{{end}}
+
+{{define "immichstatus"}}<div class="immich" hx-get="/settings/immich/status" hx-trigger="every 3s" hx-swap="outerHTML">
+  {{if .Trouble}}<p class="trouble">{{.Trouble}}</p>{{else}}<p class="ok">✓ Connected to {{.Config.URL}}</p>{{end}}
+  <p><b>{{plural .Sent "photo"}}</b> on the server{{if and .Config.Send .Ready}}, {{commas .Ready}} on the way{{end}}.</p>
+  {{if and .Config.Send .Waiting}}<p>{{plural .Waiting "photo"}} waiting for {{range $i, $s := .WaitingOn}}{{if $i}}, {{end}}{{$s}}{{end}} to be plugged in.</p>{{end}}
+  {{if .Stuck}}<p>{{plural .Stuck "photo"}} couldn’t be sent (too big, damaged, or in the server’s trash).</p>{{end}}
+  {{if not .Config.Send}}<p>Sending is switched off.</p>{{end}}
+</div>{{end}}

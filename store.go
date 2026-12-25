@@ -1,0 +1,739 @@
+package main
+
+import (
+	"database/sql"
+	"fmt"
+	"io"
+	"log"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync/atomic"
+	"time"
+
+	_ "turso.tech/database/tursogo"
+)
+
+// Store is the catalogue: every stick ever seen, every photo, and where each
+// copy of that photo lives. It never touches the photos themselves.
+type Store struct {
+	db      *sql.DB
+	dir     string
+	version atomic.Int64 // bumped when photos change, so cached word lists refresh
+}
+
+// migrations are applied in order and tracked with PRAGMA user_version.
+// Never edit one that has shipped; add another.
+var migrations = []string{`
+CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE sources (
+	id INTEGER PRIMARY KEY,
+	kind TEXT NOT NULL,                  -- 'computer' or 'stick'
+	key TEXT NOT NULL UNIQUE,            -- volume serial + size for sticks
+	number INTEGER NOT NULL DEFAULT 0,   -- the number written on the sticker
+	name TEXT NOT NULL DEFAULT '',
+	colour TEXT NOT NULL DEFAULT 'silver',
+	kept_in TEXT NOT NULL DEFAULT '',
+	label TEXT NOT NULL DEFAULT '',      -- the name Windows shows
+	named INTEGER NOT NULL DEFAULT 0,    -- has someone filled in the form?
+	last_seen TEXT NOT NULL DEFAULT '',
+	last_scan TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE photos (
+	id INTEGER PRIMARY KEY,
+	hash TEXT NOT NULL UNIQUE,
+	kind TEXT NOT NULL,                  -- 'photo' or 'video'
+	taken TEXT NOT NULL,                 -- local time, 2006-01-02T15:04:05
+	date_rank INTEGER NOT NULL,          -- how sure we are, see dates.go
+	year INTEGER NOT NULL,
+	md INTEGER NOT NULL,                 -- month*100 + day; 0 when only the year is known
+	w INTEGER NOT NULL DEFAULT 0,
+	h INTEGER NOT NULL DEFAULT 0,
+	ok INTEGER NOT NULL DEFAULT 0,       -- 1 when a preview was made
+	place TEXT NOT NULL DEFAULT '',
+	note TEXT NOT NULL DEFAULT '',
+	fav INTEGER NOT NULL DEFAULT 0,
+	copies INTEGER NOT NULL DEFAULT 0,
+	immich_id TEXT NOT NULL DEFAULT '',  -- set once Immich has it
+	send_tries INTEGER NOT NULL DEFAULT 0,
+	send_error TEXT NOT NULL DEFAULT '',
+	people TEXT NOT NULL DEFAULT '',     -- names from Immich, 'Emma, Jack'
+	words TEXT NOT NULL DEFAULT ''       -- ' lower case words ' for searching
+);
+CREATE INDEX photos_taken ON photos(taken);
+CREATE INDEX photos_immich ON photos(immich_id);
+CREATE TABLE copies (
+	id INTEGER PRIMARY KEY,
+	photo_id INTEGER NOT NULL,
+	source_id INTEGER NOT NULL,
+	path TEXT NOT NULL,                  -- relative to the stick; absolute on the computer
+	size INTEGER NOT NULL,
+	mtime INTEGER NOT NULL
+);
+CREATE UNIQUE INDEX copies_where ON copies(source_id, path);
+CREATE INDEX copies_photo ON copies(photo_id);
+`}
+
+type Source struct {
+	ID                                              int64
+	Kind, Key                                       string
+	Number                                          int
+	Name, Colour, KeptIn, Label, LastSeen, LastScan string
+	Named                                           bool
+}
+
+func (s Source) IsStick() bool { return s.Kind == "stick" }
+
+// Title is what we call it on screen: "Stick 3" or "This computer".
+func (s Source) Title() string {
+	if s.IsStick() && s.Number == 0 {
+		return "this stick"
+	} else if s.IsStick() {
+		return fmt.Sprintf("Stick %d", s.Number)
+	}
+	return "This computer"
+}
+
+type Photo struct {
+	ID                 int64
+	Hash, Kind, Taken  string
+	DateRank, Year, MD int
+	W, H               int
+	OK                 bool
+	Place, Note        string
+	Fav                bool
+	Words              string
+	ImmichID, People   string
+}
+
+type Copy struct {
+	ID, PhotoID, SourceID int64
+	Path                  string
+	Size, Mtime           int64
+}
+
+// OpenStore opens the catalogue, first putting aside a daily backup. If the
+// catalogue cannot be opened it falls back to the newest backup that can,
+// because the names and notes in it can't be recreated by scanning.
+func OpenStore(dir string) (*Store, error) {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return nil, err
+	}
+	path := filepath.Join(dir, "photos.db")
+	s, err := openAt(dir, path)
+	if err == nil {
+		if err := s.backup(); err != nil {
+			log.Printf("backup: %v", err)
+		}
+		return s, nil
+	}
+	if _, statErr := os.Stat(path); statErr != nil {
+		return nil, err
+	}
+	log.Printf("catalogue would not open: %v", err)
+	backups, _ := filepath.Glob(filepath.Join(dir, "backups", "photos-*.db"))
+	sort.Sort(sort.Reverse(sort.StringSlice(backups)))
+	aside := path + ".damaged-" + time.Now().Format("20060102-150405")
+	for _, f := range []string{"", "-wal", "-shm"} {
+		if e := os.Rename(path+f, aside+f); e != nil && !os.IsNotExist(e) {
+			return nil, fmt.Errorf("%w (and could not set it aside: %v)", err, e)
+		}
+	}
+	for _, b := range backups {
+		if copyFile(b, path) != nil {
+			continue
+		}
+		if s, e := openAt(dir, path); e == nil {
+			log.Printf("restored %s", b)
+			return s, nil
+		}
+		os.Remove(path)
+		os.Remove(path + "-wal")
+	}
+	return openAt(dir, path)
+}
+
+func openAt(dir, path string) (s *Store, err error) {
+	// The driver panics if its native library can't be loaded.
+	defer func() {
+		if r := recover(); r != nil {
+			s, err = nil, fmt.Errorf("database engine: %v", r)
+		}
+	}()
+	db, err := sql.Open("turso", path)
+	if err != nil {
+		return nil, err
+	}
+	// One connection: every statement here is short, and this rules out
+	// lock contention between the scanner and the window.
+	db.SetMaxOpenConns(1)
+	s = &Store{db: db, dir: dir}
+	if err = s.migrate(); err != nil {
+		db.Close()
+		return nil, err
+	}
+	return s, nil
+}
+
+func (s *Store) migrate() error {
+	var have int
+	if err := s.db.QueryRow("PRAGMA user_version").Scan(&have); err != nil {
+		return err
+	}
+	if have > len(migrations) {
+		return fmt.Errorf("this catalogue was made by a newer version of the app")
+	}
+	if have > 0 && have < len(migrations) {
+		// If an update has to be undone, the old version needs its own catalogue.
+		if err := s.backupTo("photos-" + time.Now().Format("2006-01-02-150405") + ".db"); err != nil {
+			return err
+		}
+	}
+	for i := have; i < len(migrations); i++ {
+		err := s.tx(func(tx *sql.Tx) error {
+			for _, stmt := range splitSQL(migrations[i]) {
+				if _, err := tx.Exec(stmt); err != nil {
+					return fmt.Errorf("%w in %q", err, stmt)
+				}
+			}
+			_, err := tx.Exec(fmt.Sprintf("PRAGMA user_version = %d", i+1))
+			return err
+		})
+		if err != nil {
+			return fmt.Errorf("migration %d: %w", i+1, err)
+		}
+	}
+	// Touch every table so damage is noticed now, while we can still restore.
+	for _, t := range []string{"settings", "sources", "photos", "copies"} {
+		var n int
+		if err := s.db.QueryRow("SELECT COUNT(*) FROM " + t).Scan(&n); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func splitSQL(script string) []string {
+	var clean strings.Builder
+	for _, line := range strings.Split(script, "\n") {
+		if i := strings.Index(line, "--"); i >= 0 {
+			line = line[:i]
+		}
+		clean.WriteString(line + "\n")
+	}
+	var out []string
+	for _, stmt := range strings.Split(clean.String(), ";") {
+		if strings.TrimSpace(stmt) != "" {
+			out = append(out, strings.TrimSpace(stmt))
+		}
+	}
+	return out
+}
+
+// backup keeps one copy per day for the last seven days the app was used.
+func (s *Store) backup() error {
+	return s.backupTo("photos-" + time.Now().Format("2006-01-02") + ".db")
+}
+
+func (s *Store) backupTo(name string) error {
+	dir := filepath.Join(s.dir, "backups")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	dest := filepath.Join(dir, name)
+	if _, err := os.Stat(dest); err == nil {
+		return nil
+	}
+	// Fold the write-ahead log into the main file so one file is the whole story.
+	rows, err := s.db.Query("PRAGMA wal_checkpoint(TRUNCATE)")
+	if err != nil {
+		return err
+	}
+	for rows.Next() {
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	if err := copyFile(filepath.Join(s.dir, "photos.db"), dest); err != nil {
+		return err
+	}
+	old, _ := filepath.Glob(filepath.Join(dir, "photos-*.db"))
+	sort.Strings(old)
+	for len(old) > 7 {
+		os.Remove(old[0])
+		old = old[1:]
+	}
+	return nil
+}
+
+// copyFile writes to a temporary name first, so a half-finished copy never
+// looks like a real one, and keeps the original's date.
+func copyFile(from, to string) error {
+	in, err := os.Open(from)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	info, err := in.Stat()
+	if err != nil {
+		return err
+	}
+	tmp := to + ".part"
+	out, err := os.Create(tmp)
+	if err != nil {
+		return err
+	}
+	n, err := io.Copy(out, in)
+	if e := out.Close(); err == nil {
+		err = e
+	}
+	if err == nil && n != info.Size() {
+		err = io.ErrUnexpectedEOF
+	}
+	if err == nil {
+		os.Chtimes(tmp, info.ModTime(), info.ModTime())
+		err = os.Rename(tmp, to)
+	}
+	if err != nil {
+		os.Remove(tmp)
+	}
+	return err
+}
+
+func (s *Store) Close() { s.db.Close() }
+
+func (s *Store) tx(fn func(*sql.Tx) error) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	if err := fn(tx); err != nil {
+		tx.Rollback()
+		return err
+	}
+	return tx.Commit()
+}
+
+func (s *Store) Setting(key, def string) string {
+	var v string
+	if s.db.QueryRow("SELECT value FROM settings WHERE key=?", key).Scan(&v) != nil {
+		return def
+	}
+	return v
+}
+
+func (s *Store) SetSetting(key, value string) error {
+	_, err := s.db.Exec("INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", key, value)
+	return err
+}
+
+// ---- sources ----
+
+const sourceCols = "id,kind,key,number,name,colour,kept_in,label,named,last_seen,last_scan"
+
+func (s *Store) Sources() ([]Source, error) {
+	rows, err := s.db.Query("SELECT " + sourceCols + " FROM sources ORDER BY kind, number")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Source
+	for rows.Next() {
+		var x Source
+		if err := rows.Scan(&x.ID, &x.Kind, &x.Key, &x.Number, &x.Name, &x.Colour, &x.KeptIn, &x.Label, &x.Named, &x.LastSeen, &x.LastScan); err != nil {
+			return nil, err
+		}
+		out = append(out, x)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) Source(id int64) (Source, error) {
+	all, err := s.Sources()
+	if err != nil {
+		return Source{}, err
+	}
+	for _, x := range all {
+		if x.ID == id {
+			return x, nil
+		}
+	}
+	return Source{}, sql.ErrNoRows
+}
+
+var stickColours = []string{"red", "blue", "green", "yellow", "purple", "orange", "pink", "black", "white", "silver"}
+
+// EnsureSource finds the stick with this key, or starts a record for a new one.
+func (s *Store) EnsureSource(kind, key, label string) (Source, error) {
+	all, err := s.Sources()
+	if err != nil {
+		return Source{}, err
+	}
+	for _, x := range all {
+		if x.Key == key {
+			_, err := s.db.Exec("UPDATE sources SET last_seen=?, label=? WHERE id=?", now(), label, x.ID)
+			return x, err
+		}
+	}
+	if _, err := s.db.Exec("INSERT INTO sources(kind,key,label,last_seen) VALUES(?,?,?,?)", kind, key, label, now()); err != nil {
+		return Source{}, err
+	}
+	var id int64
+	if err := s.db.QueryRow("SELECT id FROM sources WHERE key=?", key).Scan(&id); err != nil {
+		return Source{}, err
+	}
+	return s.Source(id)
+}
+
+// NumberStick gives a stick the next number, once it turns out to have photos.
+// Numbers are never reused: an old sticker must not point at a new stick.
+func (s *Store) NumberStick(id int64) error {
+	return s.tx(func(tx *sql.Tx) error {
+		var have, last int
+		if err := tx.QueryRow("SELECT number FROM sources WHERE id=? AND kind='stick'", id).Scan(&have); err != nil || have > 0 {
+			if err == sql.ErrNoRows {
+				return nil // the computer
+			}
+			return err
+		}
+		if err := tx.QueryRow("SELECT CAST(value AS INTEGER) FROM settings WHERE key='last_stick_number'").Scan(&last); err != nil && err != sql.ErrNoRows {
+			return err
+		}
+		if _, err := tx.Exec("INSERT INTO settings(key,value) VALUES('last_stick_number',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", fmt.Sprint(last+1)); err != nil {
+			return err
+		}
+		_, err := tx.Exec("UPDATE sources SET number=? WHERE id=?", last+1, id)
+		return err
+	})
+}
+
+func (s *Store) NameSource(id int64, name, colour, keptIn string) error {
+	_, err := s.db.Exec("UPDATE sources SET name=?, colour=?, kept_in=?, named=1 WHERE id=?", name, colour, keptIn, id)
+	return err
+}
+
+// ForgetSource drops a stick she no longer owns from the catalogue.
+func (s *Store) ForgetSource(id int64) error {
+	defer s.version.Add(1)
+	return s.tx(func(tx *sql.Tx) error {
+		for _, q := range []string{
+			"UPDATE photos SET copies = copies - (SELECT COUNT(*) FROM copies c WHERE c.photo_id=photos.id AND c.source_id=?) WHERE id IN (SELECT photo_id FROM copies WHERE source_id=?)",
+		} {
+			if _, err := tx.Exec(q, id, id); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.Exec("DELETE FROM copies WHERE source_id=?", id); err != nil {
+			return err
+		}
+		_, err := tx.Exec("DELETE FROM sources WHERE id=?", id)
+		return err
+	})
+}
+
+type SourceStats struct {
+	Photos, Videos int
+	From, To       int
+	Covers         []string
+}
+
+func (s *Store) Stats(id int64) (SourceStats, error) {
+	var st SourceStats
+	const from = " FROM photos p WHERE p.id IN (SELECT photo_id FROM copies WHERE source_id=?)"
+	err := s.db.QueryRow("SELECT COUNT(*), COALESCE(SUM(p.kind='video'),0), COALESCE(MIN(p.year),0), COALESCE(MAX(p.year),0)"+from, id).
+		Scan(&st.Photos, &st.Videos, &st.From, &st.To)
+	if err != nil {
+		return st, err
+	}
+	st.Photos -= st.Videos
+	// Evenly spaced covers give a fair idea of what's on the stick.
+	hashes, err := s.strings("SELECT p.hash"+from+" AND p.ok=1 ORDER BY p.fav DESC, p.taken", id)
+	if err != nil {
+		return st, err
+	}
+	const want = 4
+	for i := 0; i < want && i < len(hashes); i++ {
+		j := i
+		if len(hashes) > want {
+			j = i * len(hashes) / want
+		}
+		st.Covers = append(st.Covers, hashes[j])
+	}
+	return st, nil
+}
+
+func (s *Store) strings(q string, args ...any) ([]string, error) {
+	rows, err := s.db.Query(q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var v string
+		if err := rows.Scan(&v); err != nil {
+			return nil, err
+		}
+		out = append(out, v)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) ints(q string, args ...any) ([]int64, error) {
+	rows, err := s.db.Query(q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []int64
+	for rows.Next() {
+		var v int64
+		if err := rows.Scan(&v); err != nil {
+			return nil, err
+		}
+		out = append(out, v)
+	}
+	return out, rows.Err()
+}
+
+// ---- photos ----
+
+const photoCols = "id,hash,kind,taken,date_rank,year,md,w,h,ok,place,note,fav,words,immich_id,people"
+
+func scanPhoto(r interface{ Scan(...any) error }) (p Photo, err error) {
+	err = r.Scan(&p.ID, &p.Hash, &p.Kind, &p.Taken, &p.DateRank, &p.Year, &p.MD, &p.W, &p.H, &p.OK, &p.Place, &p.Note, &p.Fav, &p.Words, &p.ImmichID, &p.People)
+	return
+}
+
+func (s *Store) Photo(id int64) (Photo, error) {
+	return scanPhoto(s.db.QueryRow("SELECT "+photoCols+" FROM photos WHERE id=?", id))
+}
+
+// Photos returns the given photos in the order asked for.
+func (s *Store) Photos(ids []int64) ([]Photo, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	rows, err := s.db.Query("SELECT " + photoCols + " FROM photos WHERE id IN (" + joinIDs(ids) + ")")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	byID := map[int64]Photo{}
+	for rows.Next() {
+		p, err := scanPhoto(rows)
+		if err != nil {
+			return nil, err
+		}
+		byID[p.ID] = p
+	}
+	out := make([]Photo, 0, len(ids))
+	for _, id := range ids {
+		if p, ok := byID[id]; ok {
+			out = append(out, p)
+		}
+	}
+	return out, rows.Err()
+}
+
+func joinIDs(ids []int64) string {
+	parts := make([]string, len(ids))
+	for i, id := range ids {
+		parts[i] = fmt.Sprint(id)
+	}
+	return strings.Join(parts, ",")
+}
+
+func (s *Store) copyRows(where string, args ...any) ([]Copy, error) {
+	rows, err := s.db.Query("SELECT id,photo_id,source_id,path,size,mtime FROM copies WHERE "+where, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Copy
+	for rows.Next() {
+		var c Copy
+		if err := rows.Scan(&c.ID, &c.PhotoID, &c.SourceID, &c.Path, &c.Size, &c.Mtime); err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) CopiesOf(photoID int64) ([]Copy, error) {
+	return s.copyRows("photo_id=? ORDER BY id", photoID)
+}
+
+func (s *Store) CopiesFor(photoIDs []int64) (map[int64][]Copy, error) {
+	out := map[int64][]Copy{}
+	if len(photoIDs) == 0 {
+		return out, nil
+	}
+	all, err := s.copyRows("photo_id IN (" + joinIDs(photoIDs) + ")")
+	for _, c := range all {
+		out[c.PhotoID] = append(out[c.PhotoID], c)
+	}
+	return out, err
+}
+
+// Found is one file the scanner has read.
+type Found struct {
+	Hash, Kind string
+	Date       Date
+	W, H       int
+	OK         bool
+	Place      string
+	Caption    string
+	Path       string // how the copy is stored
+	SearchPath string // the folders and file name worth searching
+	Size       int64
+	Mtime      int64
+}
+
+// AddCopy records a file, joining it to the same photo elsewhere if we have it.
+func (s *Store) AddCopy(sourceID int64, f Found) error {
+	defer s.version.Add(1)
+	return s.tx(func(tx *sql.Tx) error {
+		p, err := scanPhoto(tx.QueryRow("SELECT "+photoCols+" FROM photos WHERE hash=?", f.Hash))
+		if err == sql.ErrNoRows {
+			_, err = tx.Exec("INSERT INTO photos(hash,kind,taken,date_rank,year,md,w,h,ok,place,note,words) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+				f.Hash, f.Kind, f.Date.Taken(), f.Date.Rank, f.Date.Year(), f.Date.MD(), f.W, f.H, f.OK, f.Place, f.Caption,
+				addWords("", f.Place, f.Caption, f.SearchPath))
+			if err != nil {
+				return err
+			}
+			if err = tx.QueryRow("SELECT id FROM photos WHERE hash=?", f.Hash).Scan(&p.ID); err != nil {
+				return err
+			}
+		} else if err != nil {
+			return err
+		} else {
+			words := addWords(p.Words, f.SearchPath)
+			if words != p.Words || (f.OK && !p.OK) {
+				if _, err = tx.Exec("UPDATE photos SET words=?, ok=MAX(ok,?) WHERE id=?", words, f.OK, p.ID); err != nil {
+					return err
+				}
+			}
+			// A better-evidenced date (or, for equal guesses, an earlier one) wins.
+			if f.Date.Rank > p.DateRank || f.Date.Rank == p.DateRank && f.Date.Taken() < p.Taken {
+				if _, err = tx.Exec("UPDATE photos SET taken=?, date_rank=?, year=?, md=? WHERE id=?", f.Date.Taken(), f.Date.Rank, f.Date.Year(), f.Date.MD(), p.ID); err != nil {
+					return err
+				}
+			}
+		}
+		var was int64
+		err = tx.QueryRow("SELECT photo_id FROM copies WHERE source_id=? AND path=?", sourceID, f.Path).Scan(&was)
+		switch {
+		case err == sql.ErrNoRows:
+			_, err = tx.Exec("INSERT INTO copies(photo_id,source_id,path,size,mtime) VALUES(?,?,?,?,?)", p.ID, sourceID, f.Path, f.Size, f.Mtime)
+		case err == nil:
+			_, err = tx.Exec("UPDATE copies SET photo_id=?, size=?, mtime=? WHERE source_id=? AND path=?", p.ID, f.Size, f.Mtime, sourceID, f.Path)
+			if err == nil && was != p.ID {
+				err = recount(tx, was)
+			}
+		}
+		if err != nil {
+			return err
+		}
+		return recount(tx, p.ID)
+	})
+}
+
+func recount(tx *sql.Tx, photoID int64) error {
+	_, err := tx.Exec("UPDATE photos SET copies=(SELECT COUNT(*) FROM copies WHERE photo_id=?) WHERE id=?", photoID, photoID)
+	return err
+}
+
+// RemoveCopies forgets files that are no longer there. The photo row stays, so
+// a note survives the file being moved somewhere else.
+func (s *Store) RemoveCopies(gone []Copy) error {
+	defer s.version.Add(1)
+	return s.tx(func(tx *sql.Tx) error {
+		for _, c := range gone {
+			if _, err := tx.Exec("DELETE FROM copies WHERE id=?", c.ID); err != nil {
+				return err
+			}
+			if err := recount(tx, c.PhotoID); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+func (s *Store) SetFav(id int64, fav bool) error {
+	_, err := s.db.Exec("UPDATE photos SET fav=? WHERE id=?", fav, id)
+	return err
+}
+
+func (s *Store) SetNote(id int64, note string) error {
+	return s.reword(id, func(p *Photo) { p.Note = note })
+}
+
+// reword changes the text on a photo and rebuilds its searchable words.
+func (s *Store) reword(id int64, change func(*Photo)) error {
+	p, err := s.Photo(id)
+	if err != nil {
+		return err
+	}
+	copies, err := s.CopiesOf(id)
+	if err != nil {
+		return err
+	}
+	change(&p)
+	parts := []string{p.Place, p.Note, p.People}
+	for _, c := range copies {
+		parts = append(parts, searchPath(c.Path))
+	}
+	defer s.version.Add(1)
+	_, err = s.db.Exec("UPDATE photos SET note=?, people=?, words=? WHERE id=?", p.Note, p.People, addWords("", parts...), id)
+	return err
+}
+
+func (s *Store) SetDate(id int64, d Date) error {
+	defer s.version.Add(1)
+	_, err := s.db.Exec("UPDATE photos SET taken=?, date_rank=?, year=?, md=? WHERE id=?", d.Taken(), d.Rank, d.Year(), d.MD(), id)
+	return err
+}
+
+type YearCount struct {
+	Year, Count int
+	Covers      []string
+}
+
+func (s *Store) Years() ([]YearCount, error) {
+	rows, err := s.db.Query("SELECT year, COUNT(*) FROM photos WHERE copies>0 GROUP BY year ORDER BY year DESC")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []YearCount
+	for rows.Next() {
+		var y YearCount
+		if err := rows.Scan(&y.Year, &y.Count); err != nil {
+			return nil, err
+		}
+		out = append(out, y)
+	}
+	return out, rows.Err()
+}
+
+// YearShelf adds a few cover pictures to each year, favorites first.
+func (s *Store) YearShelf() ([]YearCount, error) {
+	years, err := s.Years()
+	for i := range years {
+		if years[i].Covers, err = s.strings("SELECT hash FROM photos WHERE copies>0 AND ok=1 AND year=? ORDER BY fav DESC, kind='video', id LIMIT 3", years[i].Year); err != nil {
+			return nil, err
+		}
+	}
+	return years, err
+}
+
+// Months lists the months of a year that have photos, 1 to 12.
+func (s *Store) Months(year int) ([]int64, error) {
+	return s.ints("SELECT DISTINCT md/100 FROM photos WHERE copies>0 AND year=? AND md>0 ORDER BY 1", year)
+}
+
+func now() string { return time.Now().Format("2006-01-02T15:04:05") }
