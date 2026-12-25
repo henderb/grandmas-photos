@@ -73,6 +73,9 @@ CREATE TABLE copies (
 );
 CREATE UNIQUE INDEX copies_where ON copies(source_id, path);
 CREATE INDEX copies_photo ON copies(photo_id);
+`, `
+-- Version 1 drew iPhone photos in the wrong colors. Read them again.
+UPDATE copies SET mtime=0 WHERE LOWER(path) LIKE '%.heic' OR LOWER(path) LIKE '%.heif';
 `}
 
 type Source struct {

@@ -483,7 +483,7 @@ func (l *Library) take(id int64, f found, job *Job) (err error) {
 	if m.Image != nil {
 		// Previews are what let her look at a photo while its stick is in a
 		// drawer. If the disk is nearly full, keep just the small ones.
-		if _, err := os.Stat(l.thumbPath(m.Hash)); err != nil {
+		if _, err := os.Stat(l.thumbPath(m.Hash)); err != nil || isHEIC(f.full) {
 			free := freeSpace(l.dir)
 			if free < 300<<20 {
 				return storeError{sayable("This computer is almost full, so I had to stop. Someone will need to make some room on it.")}

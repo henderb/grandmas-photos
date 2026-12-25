@@ -144,6 +144,8 @@ func decode(data []byte, isHeic bool) (img image.Image, err error) {
 		}
 	}()
 	if isHeic {
+		// Pinned to v0.4.9 on purpose: v0.5.0 scrambles colors, and from v0.6.0
+		// the bundled decoder is AGPL. TestHEICColors guards the first.
 		return heic.Decode(bytes.NewReader(data))
 	}
 	cfg, _, err := image.DecodeConfig(bytes.NewReader(data))

@@ -56,3 +56,54 @@ func TestDamagedPicture(t *testing.T) {
 		t.Error("accepted HEIC rubbish")
 	}
 }
+
+// The sample fades from red on the left to blue on the right, the same in
+// every row. A decoder once passed every other test while mangling the colors.
+func TestHEICColors(t *testing.T) {
+	m, err := readMedia("testdata/gradient.heic", "photo")
+	if err != nil || m.Image == nil {
+		t.Fatal(err)
+	}
+	b := m.Image.Bounds()
+	for y := 8; y < b.Dy()-8; y += 7 { // the sample has ragged outer rows
+		for _, c := range []struct {
+			x    int
+			want color.RGBA
+		}{{3, color.RGBA{252, 0, 2, 255}}, {b.Dx() - 4, color.RGBA{2, 0, 252, 255}}} {
+			got := color.RGBAModel.Convert(m.Image.At(c.x, y)).(color.RGBA)
+			for _, d := range []int{int(got.R) - int(c.want.R), int(got.G) - int(c.want.G), int(got.B) - int(c.want.B)} {
+				if d > 14 || d < -14 {
+					t.Fatalf("at %d,%d: %v, want about %v", c.x, y, got, c.want)
+				}
+			}
+		}
+	}
+}
+
+func TestVersion1PreviewsAreRedone(t *testing.T) {
+	dir := t.TempDir()
+	s, err := OpenStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	src, _ := s.EnsureSource("stick", "k", "")
+	for _, p := range []string{"a.HEIC", "b.jpg"} {
+		s.AddCopy(src.ID, Found{Hash: p, Kind: "photo", Date: day(2020, 1, 1), Path: p, Mtime: 5})
+	}
+	s.SetNote(1, "keep me")
+	if _, err := s.db.Exec("PRAGMA user_version = 1"); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	if s, err = OpenStore(dir); err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	c, _ := s.copyRows("1=1 ORDER BY path")
+	if len(c) != 2 || c[0].Mtime != 0 || c[1].Mtime != 5 {
+		t.Fatalf("%+v", c)
+	}
+	if p, _ := s.Photo(1); p.Note != "keep me" {
+		t.Fatal("the note was lost")
+	}
+}
