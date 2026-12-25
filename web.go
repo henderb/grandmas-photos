@@ -670,12 +670,13 @@ func (a *App) picture(w http.ResponseWriter, r *http.Request, where func(string)
 		http.NotFound(w, r)
 		return nil
 	}
-	// The name is a fingerprint of the content, so it can be cached for good.
 	if _, err := os.Stat(where(hash)); err != nil {
 		http.NotFound(w, r)
 		return nil
 	}
-	w.Header().Set("Cache-Control", "private, max-age=31536000, immutable")
+	// Previews are sometimes redrawn, so the window asks each time if its copy
+	// is still good. That is quick: the answer comes from this computer.
+	w.Header().Set("Cache-Control", "private, no-cache")
 	http.ServeFile(w, r, where(hash))
 	return nil
 }

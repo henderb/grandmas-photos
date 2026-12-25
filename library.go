@@ -233,6 +233,7 @@ type found struct {
 	full, stored string
 	size, mtime  int64
 	when         time.Time
+	again        bool // we've read it before
 }
 
 func (l *Library) folders() []string {
@@ -299,7 +300,7 @@ func walk(ctx context.Context, root string, onStick bool, skip func(stored strin
 			cloud++
 			return nil
 		}
-		files = append(files, found{p, stored, info.Size(), info.ModTime().Unix(), info.ModTime()})
+		files = append(files, found{full: p, stored: stored, size: info.Size(), mtime: info.ModTime().Unix(), when: info.ModTime()})
 		return nil
 	})
 	return files, cloud, whole && err == nil
@@ -368,7 +369,8 @@ func (l *Library) scan(ctx context.Context, id int64, job *Job) error {
 	}
 	var todo []found
 	for _, f := range files {
-		if c, ok := known[f.stored]; !ok || c.Size != f.size || !sameTime(c.Mtime, f.mtime) {
+		c, ok := known[f.stored]
+		if f.again = ok; !ok || c.Size != f.size || !sameTime(c.Mtime, f.mtime) {
 			todo = append(todo, f)
 		}
 	}
@@ -476,7 +478,7 @@ func (l *Library) take(id int64, f found, job *Job) (err error) {
 	}
 	out := Found{Hash: m.Hash, Kind: kind, W: m.W, H: m.H, Caption: m.Caption,
 		Path: f.stored, SearchPath: searchPath(f.stored), Size: f.size, Mtime: f.mtime,
-		Date: bestDate(m.Original, m.Edited, f.stored, f.when)}
+		Date: bestDate(m.Original, m.Edited, f.stored, f.when), Scanned: m.Scanned}
 	if m.HasGPS {
 		out.Place = placeName(m.Lat, m.Lon)
 	}
@@ -505,7 +507,7 @@ func (l *Library) take(id int64, f found, job *Job) (err error) {
 	if err := l.number(id); err != nil {
 		return storeError{err}
 	}
-	if job.Added.Add(1) == 40 {
+	if !f.again && job.Added.Add(1) == 40 {
 		l.arrivals.Add(1) // show the first screenful without waiting for the rest
 	}
 	return nil

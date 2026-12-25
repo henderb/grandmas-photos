@@ -2,6 +2,10 @@ package main
 
 import (
 	"fmt"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -161,6 +165,154 @@ func TestBestDate(t *testing.T) {
 		if d.Taken() != c.want || d.MD() != c.md {
 			t.Errorf("%s: %s md %d", c.path, d.Taken(), d.MD())
 		}
+	}
+}
+
+func TestGuessDate(t *testing.T) {
+	for path, want := range map[string]guess{
+		"Christmas 1998.jpg":               {1998, 1998, 12, 25, true},
+		"Christmas1998 (3).jpg":            {1998, 1998, 12, 25, true},
+		"misc/Dad fishing 1965 003.jpg":    {1965, 1965, 0, 0, false},
+		"misc/1987-003.jpg":                {1987, 1987, 0, 0, false},
+		"12-25-98 tree.jpg":                {1998, 1998, 12, 25, false},
+		"7.4.03/a.jpg":                     {2003, 2003, 7, 4, false},
+		"07-04-2003.jpg":                   {2003, 2003, 7, 4, false},
+		"July 4, 1976 parade.jpg":          {1976, 1976, 7, 4, false},
+		"25 Dec 1998.jpg":                  {1998, 1998, 12, 25, false},
+		"June 1987/scan3.jpg":              {1987, 1987, 6, 0, false},
+		"June 87/scan3.jpg":                {1987, 1987, 6, 0, false},
+		"1987 June/scan3.jpg":              {1987, 1987, 6, 0, false},
+		"1987-06/scan3.jpg":                {1987, 1987, 6, 0, false},
+		"6-1987/scan3.jpg":                 {1987, 1987, 6, 0, false},
+		"2019/07/IMG_2001.jpg":             {2019, 2019, 7, 0, false},
+		"2019/07 July/x.jpg":               {2019, 2019, 7, 0, false},
+		"1998/Christmas/x.jpg":             {1998, 1998, 12, 25, true},
+		"Reunion '87/x.jpg":                {1987, 1987, 0, 0, false},
+		"Reunion ’05/x.jpg":                {2005, 2005, 0, 0, false},
+		"1980s/x.jpg":                      {1980, 1989, 0, 0, false},
+		"the 70's/x.jpg":                   {1970, 1979, 0, 0, false},
+		"1980s/Hawaii 1983.jpg":            {1983, 1983, 0, 0, false},
+		"1998-99 school/x.jpg":             {1998, 1999, 0, 0, false},
+		"2001 to 2020 Photos/x.jpg":        {},
+		"2024 Photos/x.jpg":                {2024, 2024, 0, 0, false},
+		"2001 to 2020 Photos/2004/x.jpg":   {2004, 2004, 0, 0, false},
+		"2001 to 2020 Photos/Mom 1961.jpg": {1961, 1961, 0, 0, false},
+		// Not dates.
+		"IMG_1987.jpg":             {},
+		"DSC1998.jpg":              {},
+		"100_1954.jpg":             {},
+		"P1010023.jpg":             {},
+		"Scan 1965.jpg":            {},
+		"Picture 2004.jpg":         {},
+		"sunset 1920x1080.jpg":     {},
+		"Recipes 1997 items/x.jpg": {},
+		"1957 Chevy.jpg":           {},
+		"1912 Oak Street.jpg":      {},
+		"House built in 1912.jpg":  {},
+		"Aunt June.jpg":            {},
+		"June 12.jpg":              {},
+		"Grandpa in his 80s/x.jpg": {},
+		"3-D pics/a 1_2_03.jpg":    {},
+		"Zoo 186 folders/lion.jpg": {},
+		"02-30-1999x/a.jpg":        {1999, 1999, 0, 0, false},
+	} {
+		if got := guessDate(path); got != want {
+			t.Errorf("%s: %+v, want %+v", path, got, want)
+		}
+	}
+}
+
+// Photos catalogued before we could read names get better dates on their own.
+func TestRedate(t *testing.T) {
+	dir := t.TempDir()
+	s, err := OpenStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	src, _ := s.EnsureSource("stick", "k", "")
+	copied := time.Date(2026, 3, 4, 5, 6, 7, 0, time.Local)
+	scan := time.Date(2014, 5, 6, 7, 8, 9, 0, time.Local)
+	add := func(path string, d Date, scanned time.Time) {
+		t.Helper()
+		if err := s.AddCopy(src.ID, Found{Hash: path, Kind: "photo", Date: d, Scanned: scanned, Path: path, Mtime: copied.Unix()}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	add("Christmas 1998.jpg", Date{Time: copied, Rank: rankFile}, time.Time{})
+	add("Reunion 1987/a.jpg", Date{Time: copied, Rank: rankEdited}, time.Time{})
+	add("1965 album/scan.jpg", Date{Time: scan, Rank: rankCamera}, time.Time{})
+	add("1912 house/real.jpg", Date{Time: scan, Rank: rankCamera}, time.Time{})
+	add("Birds/robin.jpg", Date{Time: copied, Rank: rankFile}, time.Time{})
+	add("Summer 1999/corrected.jpg", Date{Time: scan, Rank: rankPerson}, time.Time{})
+	s.SetSetting("dates", "")
+	s.Close()
+	if s, err = OpenStore(dir); err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	check := func(id int64, want string, rank int) {
+		t.Helper()
+		if p, err := s.Photo(id); err != nil || whenText(p) != want || p.DateRank != rank || p.Year != parseTaken(p).Year() {
+			t.Errorf("photo %d: %s (rank %d, year %d), want %s; %v", id, whenText(p), p.DateRank, p.Year, want, err)
+		}
+	}
+	check(1, "Probably December 1998", rankFolder)
+	check(2, "Around 1987", rankFolder)
+	check(3, "Tuesday, May 6, 2014", rankCamera) // until we can read it again
+	check(5, "Probably March 2026", rankFile)
+	check(6, "Tuesday, May 6, 2014", rankPerson)
+	for _, c := range func() []Copy { c, _ := s.copyRows("1=1"); return c }() {
+		if again := c.PhotoID == 3 || c.PhotoID == 4; again != (c.Mtime == 0) {
+			t.Errorf("%s: mtime %d", c.Path, c.Mtime)
+		}
+	}
+	// The stick comes back: one was made by a scanner, the other by a camera.
+	add("1965 album/scan.jpg", bestDate(time.Time{}, scan, "1965 album/scan.jpg", copied), scan)
+	add("1912 house/real.jpg", bestDate(scan, scan, "1912 house/real.jpg", copied), time.Time{})
+	check(3, "Around 1965", rankFolder)
+	check(4, "Tuesday, May 6, 2014", rankCamera)
+}
+
+func TestScanners(t *testing.T) {
+	for maker, want := range map[string]bool{
+		"EPSON Perfection V600": true, "Canon CanoScan LiDE 220": true, "HP OfficeJet 4650": true, "Canon MG3600 series": true,
+		"Canon Canon PowerShot SX620 HS": false, "Apple iPhone 12 17.1": false, "samsung SM-G991U": false, "SEIKO EPSON CORP. PhotoPC 850Z": false,
+		"NIKON CORPORATION NIKON D3400": false, "  ": false, "Canon Canon EOS M50": false, "Hewlett-Packard HP PhotoSmart C945": false,
+	} {
+		if isScanner(maker) != want {
+			t.Error(maker)
+		}
+	}
+}
+
+// A redrawn preview has to show up, even if the window has seen the old one.
+func TestRedrawnPreviewIsShown(t *testing.T) {
+	s := testStore(t)
+	l, err := NewLibrary(s, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := &App{store: s, lib: l}
+	hash := strings.Repeat("ab", 16)
+	os.MkdirAll(filepath.Dir(l.thumbPath(hash)), 0o755)
+	get := func(since string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest("GET", "/thumb/"+hash, nil)
+		r.SetPathValue("hash", hash)
+		r.Header.Set("If-Modified-Since", since)
+		w := httptest.NewRecorder()
+		a.picture(w, r, l.thumbPath)
+		return w
+	}
+	os.WriteFile(l.thumbPath(hash), []byte("old"), 0o644)
+	os.Chtimes(l.thumbPath(hash), time.Now(), time.Now().Add(-time.Hour))
+	first := get("")
+	seen := first.Header().Get("Last-Modified")
+	if again := get(seen); again.Code != 304 || first.Header().Get("Cache-Control") != "private, no-cache" {
+		t.Fatal(again.Code, first.Header())
+	}
+	os.WriteFile(l.thumbPath(hash), []byte("new"), 0o644)
+	if w := get(seen); w.Code != 200 || w.Body.String() != "new" {
+		t.Fatal(w.Code, w.Body)
 	}
 }
 

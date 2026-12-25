@@ -110,6 +110,10 @@ type Photo struct {
 	ImmichID, People   string
 }
 
+func (p Photo) Date() Date {
+	return Date{Time: parseTaken(p), Rank: p.DateRank, YearOnly: p.MD == 0}
+}
+
 type Copy struct {
 	ID, PhotoID, SourceID int64
 	Path                  string
@@ -128,6 +132,9 @@ func OpenStore(dir string) (*Store, error) {
 	if err == nil {
 		if err := s.backup(); err != nil {
 			log.Printf("backup: %v", err)
+		}
+		if err := s.redate(); err != nil {
+			log.Printf("redate: %v", err)
 		}
 		return s, nil
 	}
@@ -585,6 +592,7 @@ func (s *Store) CopiesFor(photoIDs []int64) (map[int64][]Copy, error) {
 type Found struct {
 	Hash, Kind string
 	Date       Date
+	Scanned    time.Time // the scanner's own date, if a scanner made it
 	W, H       int
 	OK         bool
 	Place      string
@@ -619,8 +627,12 @@ func (s *Store) AddCopy(sourceID int64, f Found) error {
 					return err
 				}
 			}
-			// A better-evidenced date (or, for equal guesses, an earlier one) wins.
-			if f.Date.Rank > p.DateRank || f.Date.Rank == p.DateRank && f.Date.Taken() < p.Taken {
+			// Before version 3 a scanner's date passed for the camera's.
+			was := p.Date()
+			if was.Rank == rankCamera && !f.Scanned.IsZero() && f.Scanned.Equal(was.Time) {
+				was.Rank = -1
+			}
+			if better(f.Date, was) {
 				if _, err = tx.Exec("UPDATE photos SET taken=?, date_rank=?, year=?, md=? WHERE id=?", f.Date.Taken(), f.Date.Rank, f.Date.Year(), f.Date.MD(), p.ID); err != nil {
 					return err
 				}
@@ -698,6 +710,92 @@ func (s *Store) reword(id int64, change func(*Photo)) error {
 func (s *Store) SetDate(id int64, d Date) error {
 	defer s.version.Add(1)
 	_, err := s.db.Exec("UPDATE photos SET taken=?, date_rank=?, year=?, md=? WHERE id=?", d.Taken(), d.Rank, d.Year(), d.MD(), id)
+	return err
+}
+
+// datesVersion goes up when guessDate gets cleverer, so that photos we already
+// know get the benefit too, without anyone plugging their sticks in again.
+const datesVersion = "3"
+
+func (s *Store) redate() error {
+	if s.Setting("dates", "") == datesVersion {
+		return nil
+	}
+	rows, err := s.db.Query("SELECT " + photoCols + " FROM photos WHERE copies>0 AND date_rank<=" + fmt.Sprint(rankCamera))
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	var photos []Photo
+	for rows.Next() {
+		p, err := scanPhoto(rows)
+		if err != nil {
+			return err
+		}
+		photos = append(photos, p)
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	rows.Close()
+	copies, err := s.copyRows("1=1")
+	if err != nil {
+		return err
+	}
+	where := map[int64][]Copy{}
+	for _, c := range copies {
+		where[c.PhotoID] = append(where[c.PhotoID], c)
+	}
+	changed := map[int64]Date{}
+	var reread []int64
+	for _, p := range photos {
+		was := p.Date()
+		if was.Rank == rankCamera {
+			// A name saying it's older than that suggests a scan. Look again
+			// when we can; if a real camera took it, nothing will change.
+			for _, c := range where[p.ID] {
+				if g := guessDate(c.Path); g.year > 0 && g.last < was.Year() {
+					reread = append(reread, c.ID)
+				}
+			}
+			continue
+		}
+		var edited time.Time
+		if was.Rank == rankEdited {
+			edited = was.Time
+		}
+		best := Date{Rank: -1}
+		for _, c := range where[p.ID] {
+			var mtime time.Time
+			if c.Mtime > 0 { // 0 means we're waiting to read it again
+				mtime = time.Unix(c.Mtime, 0)
+			}
+			if d := bestDate(time.Time{}, edited, c.Path, mtime); d.Rank >= rankFolder && better(d, best) {
+				best = d
+			}
+		}
+		if best.Rank >= was.Rank && (best.Taken() != was.Taken() || best.Rank != was.Rank || best.YearOnly != was.YearOnly) {
+			changed[p.ID] = best
+		}
+	}
+	defer s.version.Add(1)
+	err = s.tx(func(tx *sql.Tx) error {
+		for id, d := range changed {
+			if _, err := tx.Exec("UPDATE photos SET taken=?, date_rank=?, year=?, md=? WHERE id=?", d.Taken(), d.Rank, d.Year(), d.MD(), id); err != nil {
+				return err
+			}
+		}
+		for _, id := range reread {
+			if _, err := tx.Exec("UPDATE copies SET mtime=0 WHERE id=?", id); err != nil {
+				return err
+			}
+		}
+		_, err := tx.Exec("INSERT INTO settings(key,value) VALUES('dates',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", datesVersion)
+		return err
+	})
+	if err == nil {
+		log.Printf("dates: %d of %d corrected from their names, %d to look at again", len(changed), len(photos), len(reread))
+	}
 	return err
 }
 

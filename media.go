@@ -15,6 +15,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -58,6 +59,7 @@ var errTooSmall = errors.New("too small to be a photo")
 type Media struct {
 	Hash             string
 	Original, Edited time.Time
+	Scanned          time.Time // when a scanner made it, which isn't when it was taken
 	Caption          string
 	Lat, Lon         float64
 	HasGPS           bool
@@ -193,6 +195,9 @@ func readExif(data []byte, m *Media, orientation *int) {
 		return t
 	}
 	m.Original, m.Edited = when(exif.DateTimeOriginal), when(exif.DateTime)
+	if !m.Original.IsZero() && isScanner(str(exif.Make)+" "+str(exif.Model)+" "+str(exif.Software)) {
+		m.Scanned, m.Edited, m.Original = m.Original, m.Original, time.Time{}
+	}
 	if lat, lon, err := x.LatLong(); err == nil && (lat != 0 || lon != 0) && lat >= -90 && lat <= 90 && lon >= -180 && lon <= 180 {
 		m.Lat, m.Lon, m.HasGPS = lat, lon, true
 	}
@@ -200,6 +205,13 @@ func readExif(data []byte, m *Media, orientation *int) {
 	if d := str(exif.ImageDescription); d != "" && len(d) < 300 && !cameraNoise(d) {
 		m.Caption = d
 	}
+}
+
+var scanners = regexp.MustCompile(`scan|\bepson\b|officejet|deskjet|laserjet|\benvy\b|\bmfc-|\bm[gx]\d{3,4}\b`)
+
+func isScanner(maker string) bool {
+	maker = strings.ToLower(maker)
+	return scanners.MatchString(maker) && !strings.Contains(maker, "photopc") // Epson's cameras
 }
 
 // heicExif finds the camera's notes inside a HEIC file. The word "Exif" also

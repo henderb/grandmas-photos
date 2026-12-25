@@ -56,7 +56,7 @@
 {{else if .Shelf}}
 <h1>Your photos by year</h1>
 <div class="shelf">{{range .Shelf}}<a class="yearcard" href="/?q={{.Year}}">
-  <span class="cover n{{len .Covers}}">{{range .Covers}}<img src="/thumb/{{.}}?v=2" alt="" loading="lazy">{{end}}</span>
+  <span class="cover n{{len .Covers}}">{{range .Covers}}<img src="/thumb/{{.}}?v=3" alt="" loading="lazy">{{end}}</span>
   <b>{{.Year}}</b> <span>{{plural .Count "photo"}}</span></a>{{end}}</div>
 {{else}}
 {{if and .First (not .Folder)}}
@@ -85,7 +85,7 @@
 {{if .Cloud}}<p class="hint">{{plural .Cloud "photo"}} can’t be shown yet, because only OneDrive has them. To bring them here, right-click their folder in Windows and choose “Always keep on this device”.</p>{{end}}
 {{if .Folders}}{{template "foldercards" .Folders}}{{else}}<div class="empty"><p>I haven’t found any folders with photos on this computer yet.</p></div>{{end}}
 {{if .Sticks}}<h2 class="gap">On your sticks</h2><div class="shelf">{{range .Sticks}}<a class="yearcard" href="/folders?s={{.ID}}&at=">
-  <span class="cover n{{len .Covers}}">{{range $i, $c := .Covers}}{{if lt $i 3}}<img src="/thumb/{{$c}}?v=2" alt="">{{end}}{{end}}</span>
+  <span class="cover n{{len .Covers}}">{{range $i, $c := .Covers}}{{if lt $i 3}}<img src="/thumb/{{$c}}?v=3" alt="">{{end}}{{end}}</span>
   <span class="onstick">{{stick .Colour .Number}}<strong>{{if .Name}}{{.Name}}{{else}}{{.Title}}{{end}}</strong></span></a>{{end}}</div>{{end}}
 {{else}}
 <p class="crumbs">{{range .Crumbs}}<a class="button" href="{{.Link}}">‹ {{.Name}}</a> {{end}}</p>
@@ -111,13 +111,13 @@
 {{end}}{{template "bottom" .}}{{end}}
 
 {{define "foldercards"}}<div class="shelf">{{range .}}<a class="yearcard" href="{{.Link}}">
-  <span class="cover n{{len .Covers}}">{{range .Covers}}<img src="/thumb/{{.}}?v=2" alt="" loading="lazy">{{end}}</span>
+  <span class="cover n{{len .Covers}}">{{range .Covers}}<img src="/thumb/{{.}}?v=3" alt="" loading="lazy">{{end}}</span>
   <strong>{{.Name}}</strong><span class="howmany">{{plural .Count "photo"}}{{if .Subs}}, {{plural .Subs "folder"}}{{end}}</span></a>{{end}}</div>{{end}}
 
 {{define "tiles"}}{{$list := .List}}{{range .Tiles}}
 {{if .Heading}}<i class="fill"></i><h2 class="month">{{.Heading}}</h2>{{end}}
 <button class="tile" style="--r:{{.Ratio}}" hx-get="/view/{{.ID}}?list={{q $list}}" hx-target="#viewer" data-id="{{.ID}}" aria-label="{{if eq .Kind "video"}}Video{{else}}Photo{{end}}, {{when .Photo}}{{if .Note}}, {{.Note}}{{end}}">
-  {{if .OK}}<img src="/thumb/{{.Hash}}?v=2" alt="" loading="lazy">{{else}}<span class="nopic">{{if eq .Kind "video"}}Video{{else}}No picture{{end}}</span>{{end}}
+  {{if .OK}}<img src="/thumb/{{.Hash}}?v=3" alt="" loading="lazy">{{else}}<span class="nopic">{{if eq .Kind "video"}}Video{{else}}No picture{{end}}</span>{{end}}
   {{if eq .Kind "video"}}<span class="play">▶</span>{{end}}
   {{if .Fav}}<span class="heart">♥</span>{{end}}
   {{if and .Sticks (not .OnPC)}}{{with index .Sticks 0}}<span class="on">{{stick .Colour .Number}}</span>{{end}}{{end}}
@@ -136,9 +136,9 @@
     {{if .Total}}<span class="count">{{commas .Pos}} of {{commas .Total}}</span>{{end}}
     <div class="frame">
     {{if eq .Kind "video"}}
-      <video controls preload="metadata" src="/full/{{.ID}}"{{if .OK}} poster="/{{if .HasPreview}}preview{{else}}thumb{{end}}/{{.Hash}}?v=2"{{end}}></video>
+      <video controls preload="metadata" src="/full/{{.ID}}"{{if .OK}} poster="/{{if .HasPreview}}preview{{else}}thumb{{end}}/{{.Hash}}?v=3"{{end}}></video>
     {{else if .OK}}
-      <img class="photo" src="/{{if .HasPreview}}preview{{else}}thumb{{end}}/{{.Hash}}?v=2" alt="{{.Note}}" data-full="/full/{{.ID}}" draggable="false">
+      <img class="photo" src="/{{if .HasPreview}}preview{{else}}thumb{{end}}/{{.Hash}}?v=3" alt="{{.Note}}" data-full="/full/{{.ID}}" draggable="false">
     {{else}}<p class="nopic">This picture seems to be damaged, so I can’t show it.</p>{{end}}
     </div>
     {{if .Prev}}<button class="step prev" hx-get="/view/{{.Prev}}?list={{q .List}}" hx-target="#viewer" aria-label="Photo before">‹</button>{{end}}
@@ -221,7 +221,7 @@
 {{range .Body}}<article class="card{{if .Here}} here{{end}}">
   <header>{{stick .Colour .Number}}<div><h2>{{if .Name}}{{.Name}}{{else}}{{.Title}}{{end}}</h2>
     {{if .Here}}<p class="ok">✓ Plugged in now</p>{{else if .KeptIn}}<p>Kept here: <b>{{.KeptIn}}</b></p>{{else}}<p>Last plugged in {{ago .LastSeen}}</p>{{end}}</div></header>
-  <a class="covers" href="/?q=stick+{{.Number}}" aria-label="See the photos on {{.Title}}">{{range .Covers}}<img src="/thumb/{{.}}?v=2" alt="">{{else}}<span>No photos on this one</span>{{end}}</a>
+  <a class="covers" href="/?q=stick+{{.Number}}" aria-label="See the photos on {{.Title}}">{{range .Covers}}<img src="/thumb/{{.}}?v=3" alt="">{{else}}<span>No photos on this one</span>{{end}}</a>
   <p>{{if .Photos}}{{plural .Photos "photo"}}{{end}}{{if .Videos}}{{if .Photos}} and {{end}}{{plural .Videos "video"}}{{end}}{{if .From}}, {{if eq .From .To}}from {{.From}}{{else}}{{.From}} to {{.To}}{{end}}{{end}}</p>
   <footer><a class="button main" href="/?q=stick+{{.Number}}">See its photos</a><a class="button" href="/sticks/{{.ID}}">Change name or color</a>
   {{if and .Here .NotOnPC (not .Busy)}}<form method="post" action="/sticks/{{.ID}}/copy"><button class="button">Keep a safe copy on this computer</button></form>{{end}}</footer>
