@@ -126,6 +126,8 @@ func run(dir string, updater *Updater) (restart bool, err error) {
 	}
 	markEngine(dir)
 	defer stop()
+	// Pictures come from this computer anyway, so the window needn't hoard copies.
+	os.Setenv("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", "--disk-cache-size=52428800")
 	w := webview2.NewWithOptions(webview2.WebViewOptions{
 		DataPath: filepath.Join(dir, "browser"), AutoFocus: true,
 		WindowOptions: webview2.WindowOptions{Title: windowTitle, Width: 1200, Height: 800, Center: true, IconId: 1},

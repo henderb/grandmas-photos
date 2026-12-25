@@ -96,6 +96,7 @@ body.looking{overflow:hidden}
 .stage{position:relative;flex:1;min-width:0}
 .frame{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;overflow:auto}
 .frame img,.frame video{width:100%;height:100%;object-fit:contain}
+.frame img.small{max-width:36rem;max-height:75%}
 .frame .nopic{color:#fff;font-size:1.3rem;padding:3rem}
 .frame.zoomed{display:block;cursor:grab}
 .frame.zoomed img{width:auto;height:auto;max-width:none;min-width:200%}

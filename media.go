@@ -47,10 +47,12 @@ func isHEIC(name string) bool {
 }
 
 const (
-	thumbSize   = 480
-	previewSize = 1600
-	wholeFile   = 64 << 20 // above this we fingerprint the size and both ends
-	maxPixels   = 200_000_000
+	// One small picture is kept per photo, about 8 KB. With several hundred
+	// thousand photos, anything bigger would fill her computer.
+	thumbSize    = 320
+	thumbQuality = 55
+	wholeFile    = 64 << 20 // above this we fingerprint the size and both ends
+	maxPixels    = 200_000_000
 )
 
 var errTooSmall = errors.New("too small to be a photo")
@@ -81,7 +83,7 @@ func readMedia(path, kind string) (m Media, err error) {
 		if m.Hash, err = fingerprint(f, info.Size()); err != nil {
 			return m, err
 		}
-		m.Image = shellThumbnail(path, previewSize)
+		m.Image = shellThumbnail(path, thumbSize)
 		if m.Image != nil {
 			b := m.Image.Bounds()
 			m.W, m.H = b.Dx(), b.Dy()
@@ -99,7 +101,7 @@ func readMedia(path, kind string) (m Media, err error) {
 	img, err := decode(data, isHEIC(path) || looksHEIC(data))
 	if err != nil {
 		// Windows may know a format we don't (or cope with a damaged file).
-		if img = shellThumbnail(path, previewSize); img != nil {
+		if img = shellThumbnail(path, thumbSize); img != nil {
 			orientation = 1
 		} else {
 			return m, nil
@@ -109,7 +111,7 @@ func readMedia(path, kind string) (m Media, err error) {
 	if b.Dx() < 200 && b.Dy() < 200 {
 		return m, errTooSmall
 	}
-	m.Image = upright(shrink(img, previewSize), orientation)
+	m.Image = upright(shrink(roughly(img, thumbSize), thumbSize), orientation)
 	m.W, m.H = b.Dx(), b.Dy()
 	if orientation >= 5 {
 		m.W, m.H = m.H, m.W
@@ -247,6 +249,42 @@ func cameraNoise(s string) bool {
 		}
 	}
 	return !strings.ContainsAny(l, "aeiouy")
+}
+
+// roughly averages blocks of a big camera photo down to a bit over twice the
+// size wanted, leaving shrink much less to do. Other kinds pass straight through.
+func roughly(img image.Image, size int) image.Image {
+	src, ok := img.(*image.YCbCr)
+	if !ok {
+		return img
+	}
+	b := src.Bounds()
+	k := max(b.Dx(), b.Dy()) / (2 * size)
+	if k < 2 || b.Dx() < k || b.Dy() < k {
+		return img
+	}
+	out := image.NewYCbCr(image.Rect(0, 0, b.Dx()/k, b.Dy()/k), image.YCbCrSubsampleRatio444)
+	for y := range b.Dy() / k {
+		for x := range b.Dx() / k {
+			var l, cb, cr int
+			left, top := b.Min.X+x*k, b.Min.Y+y*k
+			for j := range k {
+				at := src.YOffset(left, top+j)
+				for _, v := range src.Y[at : at+k] {
+					l += int(v)
+				}
+			}
+			// Color carries less detail, so four samples of it are plenty.
+			for _, d := range [4][2]int{{0, 0}, {k / 2, 0}, {0, k / 2}, {k / 2, k / 2}} {
+				at := src.COffset(left+d[0], top+d[1])
+				cb += int(src.Cb[at])
+				cr += int(src.Cr[at])
+			}
+			at := y*out.YStride + x
+			out.Y[at], out.Cb[at], out.Cr[at] = uint8(l/(k*k)), uint8(cb/4), uint8(cr/4)
+		}
+	}
+	return out
 }
 
 // shrink fits the image inside a square of the given size.

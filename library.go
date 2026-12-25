@@ -1,9 +1,11 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"image/jpeg"
 	"io/fs"
 	"log"
 	"os"
@@ -60,6 +62,7 @@ func (l *Library) Run(ctx context.Context) {
 	tick := time.NewTicker(2 * time.Second)
 	defer tick.Stop()
 	var lastPC time.Time
+	go l.slim(ctx)
 	for {
 		l.checkDrives(ctx)
 		if time.Since(lastPC) > 10*time.Minute {
@@ -120,6 +123,12 @@ func (l *Library) checkDrives(ctx context.Context) {
 	for _, id := range arrived {
 		l.LookAt(ctx, id)
 	}
+}
+
+// arrive tells the window there are new photos worth showing.
+func (l *Library) arrive() {
+	l.store.version.Add(1)
+	l.arrivals.Add(1)
 }
 
 // Root is where a stick is plugged in, or "" if it isn't.
@@ -192,7 +201,7 @@ func (l *Library) start(ctx context.Context, id int64, copying bool, work func(c
 		}
 		msg := done(job)
 		if job.Added.Load() > 0 && !copying {
-			l.arrivals.Add(1)
+			l.arrive()
 		}
 		l.mu.Lock()
 		defer l.mu.Unlock()
@@ -445,8 +454,68 @@ type storeError struct{ error }
 func (l *Library) thumbPath(hash string) string {
 	return filepath.Join(l.dir, "previews", hash[:2], hash+".t.jpg")
 }
-func (l *Library) previewPath(hash string) string {
-	return filepath.Join(l.dir, "previews", hash[:2], hash+".p.jpg")
+
+// slim clears out the big previews that versions 1 to 4 kept, and shrinks their
+// thumbnails. It starts over, quickly, if the app is closed part way.
+func (l *Library) slim(ctx context.Context) {
+	if l.store.Setting("slim", "") == "1" {
+		return
+	}
+	var freed int64
+	each := func(suffix string, fn func(path string) error) error {
+		return filepath.WalkDir(filepath.Join(l.dir, "previews"), func(p string, d fs.DirEntry, err error) error {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if err != nil {
+				if os.IsNotExist(err) {
+					return nil
+				}
+				return err
+			}
+			if d.IsDir() || !strings.HasSuffix(p, suffix) {
+				return nil
+			}
+			before, err := os.Stat(p)
+			if err != nil {
+				return nil
+			}
+			if err := fn(p); err != nil {
+				log.Printf("slim %s: %v", p, err)
+				return nil
+			}
+			freed += before.Size()
+			if after, err := os.Stat(p); err == nil {
+				freed -= after.Size()
+			}
+			return nil
+		})
+	}
+	err := each(".p.jpg", os.Remove) // the big ones first
+	if err == nil {
+		err = each(".t.jpg", shrinkThumb)
+	}
+	if err != nil {
+		log.Printf("slim: %v", err)
+		return
+	}
+	log.Printf("slim: freed %d MB", freed>>20)
+	l.store.SetSetting("slim", "1")
+}
+
+func shrinkThumb(path string) error {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	if c, err := jpeg.DecodeConfig(bytes.NewReader(data)); err != nil || max(c.Width, c.Height) <= thumbSize {
+		return err
+	}
+	img, err := jpeg.Decode(bytes.NewReader(data))
+	if err != nil {
+		return err
+	}
+	return writeJPEG(path, shrink(img, thumbSize), thumbQuality)
 }
 
 // number makes sure a stick with photos on it has its number.
@@ -483,19 +552,12 @@ func (l *Library) take(id int64, f found, job *Job) (err error) {
 		out.Place = placeName(m.Lat, m.Lon)
 	}
 	if m.Image != nil {
-		// Previews are what let her look at a photo while its stick is in a
-		// drawer. If the disk is nearly full, keep just the small ones.
+		// Small pictures are what let her look through a stick that's in a drawer.
 		if _, err := os.Stat(l.thumbPath(m.Hash)); err != nil || isHEIC(f.full) {
-			free := freeSpace(l.dir)
-			if free < 300<<20 {
+			if freeSpace(l.dir) < 1<<30 {
 				return storeError{sayable("This computer is almost full, so I had to stop. Someone will need to make some room on it.")}
 			}
-			if free > 3<<30 {
-				if err := writeJPEG(l.previewPath(m.Hash), m.Image, 82); err != nil {
-					return storeError{err}
-				}
-			}
-			if err := writeJPEG(l.thumbPath(m.Hash), shrink(m.Image, thumbSize), 80); err != nil {
+			if err := writeJPEG(l.thumbPath(m.Hash), m.Image, thumbQuality); err != nil {
 				return storeError{err}
 			}
 		}
@@ -508,7 +570,7 @@ func (l *Library) take(id int64, f found, job *Job) (err error) {
 		return storeError{err}
 	}
 	if !f.again && job.Added.Add(1) == 40 {
-		l.arrivals.Add(1) // show the first screenful without waiting for the rest
+		l.arrive() // show the first screenful without waiting for the rest
 	}
 	return nil
 }

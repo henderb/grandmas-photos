@@ -38,6 +38,7 @@ type App struct {
 	store  *Store
 	lib    *Library
 	immich *Immich
+	tree   remembered[*folderIndex]
 	token  string
 	views  *template.Template
 
@@ -88,8 +89,7 @@ func (a *App) Handler() http.Handler {
 	handle("POST /view/{id}/save", a.save)
 	handle("POST /view/{id}/open", a.open)
 	handle("POST /view/{id}/folder", a.folder)
-	handle("GET /thumb/{hash}", func(w http.ResponseWriter, r *http.Request) error { return a.picture(w, r, a.lib.thumbPath) })
-	handle("GET /preview/{hash}", func(w http.ResponseWriter, r *http.Request) error { return a.picture(w, r, a.lib.previewPath) })
+	handle("GET /thumb/{hash}", a.picture)
 	handle("GET /full/{id}", a.full)
 	handle("GET /status", a.status)
 	handle("GET /progress/{id}", a.progress)
@@ -131,7 +131,7 @@ func (a *App) Handler() http.Handler {
 		h := w.Header()
 		h.Set("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'")
 		h.Set("X-Content-Type-Options", "nosniff")
-		if !strings.HasPrefix(r.URL.Path, "/thumb/") && !strings.HasPrefix(r.URL.Path, "/preview/") {
+		if !strings.HasPrefix(r.URL.Path, "/thumb/") {
 			h.Set("Cache-Control", "no-store")
 		}
 		mux.ServeHTTP(w, r)
@@ -248,7 +248,7 @@ func (a *App) results(q string, from int, fresh bool) (*Results, error) {
 	}
 	res.Total = len(ids)
 	if y, err := strconv.Atoi(q); err == nil && len(q) == 4 && from == 0 {
-		years, err := a.store.Years() // newest first
+		years, err := a.store.YearShelf() // newest first
 		if err != nil {
 			return nil, err
 		}
@@ -421,7 +421,6 @@ type View struct {
 	Pos, Total int
 	When       string
 	DateInput  string
-	HasPreview bool
 	InFolder   *Crumb
 	Where      Where
 }
@@ -454,8 +453,6 @@ func (a *App) view(w http.ResponseWriter, r *http.Request) error {
 			v.Next = ids[i+1]
 		}
 	}
-	_, err = os.Stat(a.lib.previewPath(p.Hash))
-	v.HasPreview = err == nil
 	copies, err := a.store.CopiesOf(p.ID)
 	if err != nil {
 		return err
@@ -664,20 +661,21 @@ func (a *App) withFile(w http.ResponseWriter, r *http.Request, do func(string) e
 	return a.render(w, "said", "Opening…")
 }
 
-func (a *App) picture(w http.ResponseWriter, r *http.Request, where func(string) string) error {
+func (a *App) picture(w http.ResponseWriter, r *http.Request) error {
 	hash := r.PathValue("hash")
 	if raw, err := hex.DecodeString(hash); err != nil || len(raw) != 16 {
 		http.NotFound(w, r)
 		return nil
 	}
-	if _, err := os.Stat(where(hash)); err != nil {
+	file := a.lib.thumbPath(hash)
+	if _, err := os.Stat(file); err != nil {
 		http.NotFound(w, r)
 		return nil
 	}
-	// Previews are sometimes redrawn, so the window asks each time if its copy
+	// Pictures are sometimes redrawn, so the window asks each time if its copy
 	// is still good. That is quick: the answer comes from this computer.
 	w.Header().Set("Cache-Control", "private, no-cache")
-	http.ServeFile(w, r, where(hash))
+	http.ServeFile(w, r, file)
 	return nil
 }
 
@@ -812,11 +810,14 @@ type StickCard struct {
 	Source
 	SourceStats
 	Here, Busy bool
-	NotOnPC    int
 }
 
 func (a *App) stickCards() ([]StickCard, error) {
 	all, err := a.store.Sources()
+	if err != nil {
+		return nil, err
+	}
+	stats, err := a.store.StickStats(a.lib.pcID)
 	if err != nil {
 		return nil, err
 	}
@@ -825,17 +826,14 @@ func (a *App) stickCards() ([]StickCard, error) {
 		if !s.IsStick() || s.Number == 0 {
 			continue
 		}
-		st, err := a.store.Stats(s.ID)
-		if err != nil {
-			return nil, err
+		st := stats[s.ID]
+		if st == nil {
+			st = &SourceStats{}
 		}
-		c := StickCard{Source: s, SourceStats: st, Here: a.lib.Here(s.ID)}
+		c := StickCard{Source: s, SourceStats: *st, Here: a.lib.Here(s.ID)}
 		a.lib.mu.Lock()
 		c.Busy = a.lib.jobs[s.ID] != nil
 		a.lib.mu.Unlock()
-		if err := a.store.db.QueryRow("SELECT COUNT(*) FROM photos WHERE id IN (SELECT photo_id FROM copies WHERE source_id=?) AND id NOT IN (SELECT photo_id FROM copies WHERE source_id=?)", s.ID, a.lib.pcID).Scan(&c.NotOnPC); err != nil {
-			return nil, err
-		}
 		out = append(out, c)
 	}
 	// Plugged-in sticks first, then by number.

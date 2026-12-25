@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha1"
-	"database/sql"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -17,6 +16,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -37,6 +37,24 @@ type Immich struct {
 	version [2]int
 	trouble string // shown in Settings; empty when all is well
 	stopped bool   // the key was refused, so wait until it's changed
+	setups  int    // goes up whenever the settings change
+
+	queue    [][2]int64 // photo and copy to send next; only Run touches these
+	queuedAt time.Time
+	queueKey string
+
+	left leftToSend
+}
+
+// leftToSend is what Settings says about progress. Working it out goes through
+// every photo, so it's done now and then and adjusted in between.
+type leftToSend struct {
+	sync.Mutex
+	key                         string
+	at                          time.Time
+	took                        time.Duration
+	sent, ready, waiting, stuck int
+	waitingOn                   []string
 }
 
 type immichConfig struct {
@@ -82,6 +100,7 @@ func (im *Immich) load() {
 	}
 	im.mu.Lock()
 	im.cfg, im.stopped, im.trouble, im.version = c, false, "", [2]int{}
+	im.setups++
 	im.mu.Unlock()
 	im.nudge()
 }
@@ -368,28 +387,67 @@ func (im *Immich) failed(err error) bool {
 
 const maxTries = 3
 
+// situation changes when different photos can be sent: sticks come and go, and
+// the settings change.
+func (im *Immich) situation() string {
+	online := im.lib.Online()
+	slices.Sort(online)
+	im.mu.Lock()
+	defer im.mu.Unlock()
+	return fmt.Sprint(im.setups, online, " ")
+}
+
 // sendNext uploads one photo that can be read right now. Sticks go first, since
 // they may be unplugged, and videos go last, since they're big.
 func (im *Immich) sendNext(ctx context.Context, c immichConfig) (bool, error) {
-	var id int64
-	var copyID int64
-	err := im.store.db.QueryRow(`SELECT p.id, c.id FROM copies c JOIN photos p ON p.id=c.photo_id
-		WHERE p.immich_id='' AND p.send_tries<? AND c.source_id IN (`+joinIDs(im.lib.Online())+`)
-		ORDER BY p.send_tries, p.kind='video', c.source_id=?, p.taken DESC LIMIT 1`, maxTries, im.lib.pcID).Scan(&id, &copyID)
-	if err == sql.ErrNoRows {
+	online, key := im.lib.Online(), im.situation()
+	if len(im.queue) == 0 {
+		// If there was nothing to do, there still isn't until something changes.
+		key += fmt.Sprint(im.store.version.Load(), im.store.added.Load())
+	}
+	if im.queueKey != key || time.Since(im.queuedAt) > 10*time.Minute {
+		// Finding what's next means looking through everything, so take a batch.
+		rows, err := im.store.db.Query(`SELECT p.id, c.id FROM copies c JOIN photos p ON p.id=c.photo_id
+			WHERE p.immich_id='' AND p.send_tries<? AND c.source_id IN (`+joinIDs(online)+`)
+			ORDER BY p.send_tries, p.kind='video', c.source_id=?, p.taken DESC LIMIT 200`, maxTries, im.lib.pcID)
+		if err != nil {
+			return false, err
+		}
+		im.queue, im.queueKey, im.queuedAt = nil, key, time.Now()
+		for rows.Next() {
+			var next [2]int64
+			if err := rows.Scan(&next[0], &next[1]); err != nil {
+				rows.Close()
+				return false, err
+			}
+			im.queue = append(im.queue, next)
+		}
+		if err := rows.Close(); err != nil {
+			return false, err
+		}
+		if len(im.queue) > 0 {
+			im.queueKey = im.situation()
+		}
+	}
+	if len(im.queue) == 0 {
 		return false, nil
-	} else if err != nil {
-		return false, err
+	}
+	id, copyID := im.queue[0][0], im.queue[0][1]
+	if im.queue = im.queue[1:]; len(im.queue) == 0 {
+		im.queueKey = "" // see if there's more
 	}
 	copies, err := im.store.copyRows("id=?", copyID)
-	if err != nil || len(copies) == 0 {
+	if err != nil {
 		return false, err
 	}
-	path := im.lib.FullPath(copies[0])
 	p, err := im.store.Photo(id)
 	if err != nil {
 		return false, err
 	}
+	if len(copies) == 0 || p.ImmichID != "" {
+		return true, nil // moved since, or a second copy of one just sent
+	}
+	path := im.lib.FullPath(copies[0])
 	asset, err := im.upload(ctx, c, path, p)
 	if err == nil {
 		_, err = im.store.db.Exec("UPDATE photos SET immich_id=?, send_error='' WHERE id=?", asset, id)
@@ -682,20 +740,62 @@ func (im *Immich) Status() ImmichStatus {
 	if !st.On {
 		return st
 	}
-	online := joinIDs(im.lib.Online())
-	db := im.store.db
-	db.QueryRow("SELECT COUNT(*) FROM photos WHERE immich_id<>''").Scan(&st.Sent)
-	db.QueryRow("SELECT COUNT(*) FROM photos WHERE immich_id='' AND copies>0 AND send_tries>=?", maxTries).Scan(&st.Stuck)
-	const left = "SELECT COUNT(*) FROM photos p WHERE p.immich_id='' AND p.copies>0 AND p.send_tries<? AND p.id "
-	db.QueryRow(left+"IN (SELECT photo_id FROM copies WHERE source_id IN ("+online+"))", maxTries).Scan(&st.Ready)
-	db.QueryRow(left+"NOT IN (SELECT photo_id FROM copies WHERE source_id IN ("+online+"))", maxTries).Scan(&st.Waiting)
-	if st.Waiting > 0 {
-		ids, _ := im.store.ints("SELECT DISTINCT c.source_id FROM copies c JOIN photos p ON p.id=c.photo_id WHERE p.immich_id='' AND p.send_tries<? AND c.source_id NOT IN ("+online+")", maxTries)
-		for _, id := range ids {
-			if s, err := im.store.Source(id); err == nil {
-				st.WaitingOn = append(st.WaitingOn, s.Title())
+	im.store.db.QueryRow("SELECT COUNT(*) FROM photos WHERE immich_id<>''").Scan(&st.Sent)
+	l := &im.left
+	l.Lock()
+	defer l.Unlock()
+	if key := im.situation(); l.key != key || time.Since(l.at) > max(10*time.Second, 30*l.took) {
+		start := time.Now()
+		if err := im.countLeft(l); err != nil {
+			log.Printf("immich status: %v", err)
+		}
+		l.key, l.sent, l.at, l.took = key, st.Sent, time.Now(), time.Since(start)
+	}
+	st.Ready, st.Waiting, st.Stuck, st.WaitingOn = max(0, l.ready-(st.Sent-l.sent)), l.waiting, l.stuck, l.waitingOn
+	return st
+}
+
+func (im *Immich) countLeft(l *leftToSend) error {
+	l.ready, l.waiting, l.stuck, l.waitingOn = 0, 0, 0, nil
+	online := im.lib.Online()
+	var last int64
+	var here, stuck bool
+	var on []int64
+	needed := map[int64]bool{}
+	done := func() {
+		switch {
+		case last == 0:
+		case stuck:
+			l.stuck++
+		case here:
+			l.ready++
+		default:
+			l.waiting++
+			for _, id := range on {
+				needed[id] = true
 			}
 		}
+		here, on = false, on[:0]
 	}
-	return st
+	err := im.store.everyCopy("LENGTH(p.immich_id)=0", func(f []string) {
+		photo, source := atoi(f[0]), atoi(f[1])
+		if photo != last {
+			done()
+			last = photo
+		}
+		stuck = atoi(f[2]) >= maxTries
+		here = here || slices.Contains(online, source)
+		on = append(on, source)
+	}, "c.photo_id", "c.source_id", "p.send_tries")
+	if err != nil {
+		return err
+	}
+	done()
+	sources, err := im.store.Sources()
+	for _, s := range sources {
+		if needed[s.ID] {
+			l.waitingOn = append(l.waitingOn, s.Title())
+		}
+	}
+	return err
 }

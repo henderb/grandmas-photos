@@ -300,7 +300,7 @@ func TestRedrawnPreviewIsShown(t *testing.T) {
 		r.SetPathValue("hash", hash)
 		r.Header.Set("If-Modified-Since", since)
 		w := httptest.NewRecorder()
-		a.picture(w, r, l.thumbPath)
+		a.picture(w, r)
 		return w
 	}
 	os.WriteFile(l.thumbPath(hash), []byte("old"), 0o644)

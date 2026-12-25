@@ -7,8 +7,11 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
+	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -20,7 +23,11 @@ import (
 type Store struct {
 	db      *sql.DB
 	dir     string
-	version atomic.Int64 // bumped when photos change, so cached word lists refresh
+	version atomic.Int64 // bumped when photos change, so remembered answers refresh
+	added   atomic.Int64 // bumped for each file read, which can wait a little
+	shelf   remembered[[]YearCount]
+	onStick remembered[map[int64]*SourceStats]
+	words   remembered[map[string]int]
 }
 
 // migrations are applied in order and tracked with PRAGMA user_version.
@@ -77,6 +84,34 @@ CREATE INDEX copies_photo ON copies(photo_id);
 -- Version 1 drew iPhone photos in the wrong colors. Read them again.
 UPDATE copies SET mtime=0 WHERE LOWER(path) LIKE '%.heic' OR LOWER(path) LIKE '%.heif';
 `}
+
+// remembered keeps the answer to a question that means going through every
+// photo. While sticks are being read, photos arrive many times a second, so
+// then an answer is used for a while before asking again.
+type remembered[T any] struct {
+	mu             sync.Mutex
+	known          bool
+	value          T
+	version, added int64
+	at             time.Time
+	took           time.Duration
+}
+
+func (r *remembered[T]) get(s *Store, ask func() (T, error)) (T, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	version, added := s.version.Load(), s.added.Load()
+	if r.known && r.version == version && (r.added == added || time.Since(r.at) < max(10*time.Second, 30*r.took)) {
+		return r.value, nil
+	}
+	start := time.Now()
+	v, err := ask()
+	if err != nil {
+		return v, err
+	}
+	r.known, r.value, r.version, r.added, r.at, r.took = true, v, version, added, time.Now(), time.Since(start)
+	return v, nil
+}
 
 type Source struct {
 	ID                                              int64
@@ -241,7 +276,7 @@ func splitSQL(script string) []string {
 	return out
 }
 
-// backup keeps one copy per day for the last seven days the app was used.
+// backup keeps one copy per day, for up to the last seven days the app was used.
 func (s *Store) backup() error {
 	return s.backupTo("photos-" + time.Now().Format("2006-01-02") + ".db")
 }
@@ -270,7 +305,12 @@ func (s *Store) backupTo(name string) error {
 	}
 	old, _ := filepath.Glob(filepath.Join(dir, "photos-*.db"))
 	sort.Strings(old)
-	for len(old) > 7 {
+	// A big catalogue gets fewer, so they don't fill the computer.
+	keep := 7
+	if info, err := os.Stat(dest); err == nil && info.Size() > 0 {
+		keep = int(max(2, min(7, (100<<20)/info.Size())))
+	}
+	for len(old) > keep {
 		os.Remove(old[0])
 		old = old[1:]
 	}
@@ -419,6 +459,7 @@ func (s *Store) NumberStick(id int64) error {
 }
 
 func (s *Store) NameSource(id int64, name, colour, keptIn string) error {
+	defer s.version.Add(1) // its name can be searched for
 	_, err := s.db.Exec("UPDATE sources SET name=?, colour=?, kept_in=?, named=1 WHERE id=?", name, colour, keptIn, id)
 	return err
 }
@@ -443,35 +484,118 @@ func (s *Store) ForgetSource(id int64) error {
 }
 
 type SourceStats struct {
+	NotOnPC        int // photos that are nowhere on the computer
 	Photos, Videos int
 	From, To       int
 	Covers         []string
 }
 
-func (s *Store) Stats(id int64) (SourceStats, error) {
-	var st SourceStats
-	const from = " FROM photos p WHERE p.id IN (SELECT photo_id FROM copies WHERE source_id=?)"
-	err := s.db.QueryRow("SELECT COUNT(*), COALESCE(SUM(p.kind='video'),0), COALESCE(MIN(p.year),0), COALESCE(MAX(p.year),0)"+from, id).
-		Scan(&st.Photos, &st.Videos, &st.From, &st.To)
-	if err != nil {
-		return st, err
-	}
-	st.Photos -= st.Videos
-	// Evenly spaced covers give a fair idea of what's on the stick.
-	hashes, err := s.strings("SELECT p.hash"+from+" AND p.ok=1 ORDER BY p.fav DESC, p.taken", id)
-	if err != nil {
-		return st, err
-	}
-	const want = 4
-	for i := 0; i < want && i < len(hashes); i++ {
-		j := i
-		if len(hashes) > want {
-			j = i * len(hashes) / want
+// StickStats describes what's on every source, by its id.
+func (s *Store) StickStats(pc int64) (map[int64]*SourceStats, error) {
+	return s.onStick.get(s, func() (map[int64]*SourceStats, error) {
+		type cover struct {
+			fav  bool
+			year int
+			hash string
 		}
-		st.Covers = append(st.Covers, hashes[j])
-	}
-	return st, nil
+		out, covers := map[int64]*SourceStats{}, map[int64][]cover{}
+		var last int64
+		var on []int64 // where the photo in hand is
+		done := func() {
+			if !slices.Contains(on, pc) {
+				for _, id := range on {
+					out[id].NotOnPC++
+				}
+			}
+			on = on[:0]
+		}
+		err := s.everyCopy("1=1", func(f []string) {
+			photo, source, video, ok := atoi(f[0]), atoi(f[1]), f[2] == "video", f[4] == "1"
+			c := cover{f[5] == "1", int(atoi(f[3])), f[6]}
+			if photo != last {
+				done()
+				last = photo
+			}
+			if slices.Contains(on, source) {
+				return // twice on the same stick
+			}
+			on = append(on, source)
+			st := out[source]
+			if st == nil {
+				st = &SourceStats{From: c.year, To: c.year}
+				out[source] = st
+			}
+			st.From, st.To = min(st.From, c.year), max(st.To, c.year)
+			if video {
+				st.Videos++
+			} else {
+				st.Photos++
+			}
+			if ok && source != pc {
+				covers[source] = append(covers[source], c)
+			}
+		}, "c.photo_id", "c.source_id", "p.kind", "p.year", "p.ok", "p.fav", "p.hash")
+		if err != nil {
+			return nil, err
+		}
+		done()
+		// Evenly spaced covers give a fair idea of what's on the stick.
+		const want = 4
+		for source, list := range covers {
+			slices.SortStableFunc(list, func(a, b cover) int {
+				if a.fav != b.fav {
+					if a.fav {
+						return -1
+					}
+					return 1
+				}
+				return a.year - b.year
+			})
+			for i := 0; i < want && i < len(list); i++ {
+				j := i
+				if len(list) > want {
+					j = i * len(list) / want
+				}
+				out[source].Covers = append(out[source].Covers, list[j].hash)
+			}
+		}
+		return out, nil
+	})
 }
+
+// Fetching rows one by one from the database is slow once there are hundreds of
+// thousands. These have it join them into long strings, which is far quicker.
+const (
+	rowSep   = "\x1e"
+	fieldSep = "\x1f"
+)
+
+// everyCopy goes through all copies with their photos, a block at a time and in
+// order of photo. fields are SQL expressions that are never NULL.
+func (s *Store) everyCopy(where string, fn func(f []string), fields ...string) error {
+	var last int64
+	if err := s.db.QueryRow("SELECT COALESCE(MAX(id),0) FROM photos").Scan(&last); err != nil {
+		return err
+	}
+	q := "SELECT group_concat(r, char(30)) FROM (SELECT " + strings.Join(fields, "||char(31)||") +
+		" AS r FROM copies c JOIN photos p ON p.id=c.photo_id WHERE c.photo_id>? AND c.photo_id<=? AND " + where + " ORDER BY c.photo_id)"
+	const block = 20000
+	for from := int64(0); from < last; from += block {
+		var rows sql.NullString
+		if err := s.db.QueryRow(q, from, from+block).Scan(&rows); err != nil {
+			return err
+		}
+		if rows.String == "" {
+			continue
+		}
+		for r := range strings.SplitSeq(rows.String, rowSep) {
+			fn(strings.Split(r, fieldSep))
+		}
+	}
+	return nil
+}
+
+func atoi(s string) int64 { n, _ := strconv.ParseInt(s, 10, 64); return n }
 
 func (s *Store) strings(q string, args ...any) ([]string, error) {
 	rows, err := s.db.Query(q, args...)
@@ -605,7 +729,7 @@ type Found struct {
 
 // AddCopy records a file, joining it to the same photo elsewhere if we have it.
 func (s *Store) AddCopy(sourceID int64, f Found) error {
-	defer s.version.Add(1)
+	defer s.added.Add(1)
 	return s.tx(func(tx *sql.Tx) error {
 		p, err := scanPhoto(tx.QueryRow("SELECT "+photoCols+" FROM photos WHERE hash=?", f.Hash))
 		if err == sql.ErrNoRows {
@@ -804,32 +928,49 @@ type YearCount struct {
 	Covers      []string
 }
 
-func (s *Store) Years() ([]YearCount, error) {
-	rows, err := s.db.Query("SELECT year, COUNT(*) FROM photos WHERE copies>0 GROUP BY year ORDER BY year DESC")
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []YearCount
-	for rows.Next() {
-		var y YearCount
-		if err := rows.Scan(&y.Year, &y.Count); err != nil {
-			return nil, err
-		}
-		out = append(out, y)
-	}
-	return out, rows.Err()
-}
-
 // YearShelf adds a few cover pictures to each year, favorites first.
 func (s *Store) YearShelf() ([]YearCount, error) {
-	years, err := s.Years()
-	for i := range years {
-		if years[i].Covers, err = s.strings("SELECT hash FROM photos WHERE copies>0 AND ok=1 AND year=? ORDER BY fav DESC, kind='video', id LIMIT 3", years[i].Year); err != nil {
+	return s.shelf.get(s, func() ([]YearCount, error) {
+		rows, err := s.db.Query(`SELECT year, COUNT(*),
+			MIN(CASE WHEN ok AND fav THEN id END), MAX(CASE WHEN ok AND fav THEN id END),
+			MIN(CASE WHEN ok AND kind='photo' THEN id END), MAX(CASE WHEN ok AND kind='photo' THEN id END),
+			MIN(CASE WHEN ok AND kind='photo' AND id%3=1 THEN id END), MIN(CASE WHEN ok AND kind='photo' AND id%3=2 THEN id END),
+			MIN(CASE WHEN ok THEN id END), MAX(CASE WHEN ok THEN id END)
+			FROM photos WHERE copies>0 GROUP BY year ORDER BY year DESC`)
+		if err != nil {
 			return nil, err
 		}
-	}
-	return years, err
+		defer rows.Close()
+		var out []YearCount
+		var covers [][]int64
+		for rows.Next() {
+			var y YearCount
+			var c [8]sql.NullInt64
+			if err := rows.Scan(&y.Year, &y.Count, &c[0], &c[1], &c[2], &c[3], &c[4], &c[5], &c[6], &c[7]); err != nil {
+				return nil, err
+			}
+			var ids []int64
+			for _, id := range c {
+				if id.Valid && len(ids) < 3 && !slices.Contains(ids, id.Int64) {
+					ids = append(ids, id.Int64)
+				}
+			}
+			out, covers = append(out, y), append(covers, ids)
+		}
+		if err := rows.Close(); err != nil {
+			return nil, err
+		}
+		for i, ids := range covers {
+			for _, id := range ids {
+				p, err := s.Photo(id)
+				if err != nil {
+					return nil, err
+				}
+				out[i].Covers = append(out[i].Covers, p.Hash)
+			}
+		}
+		return out, nil
+	})
 }
 
 // Months lists the months of a year that have photos, 1 to 12.

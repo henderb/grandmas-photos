@@ -1,11 +1,13 @@
 package main
 
 import (
+	"cmp"
+	"database/sql"
 	"fmt"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 	"unicode"
 
@@ -404,40 +406,32 @@ func (s *Store) correct(w string, sources []Source, q *Query) (string, dateWord,
 	return best, d, ok
 }
 
-var (
-	vocabMu    sync.Mutex
-	vocabCache vocab
-)
-
-type vocab struct {
-	version int64
-	words   map[string]int
-}
-
+// vocabulary counts the words she might search for.
 func (s *Store) vocabulary(sources []Source) map[string]int {
-	v := s.version.Load()
-	vocabMu.Lock()
-	defer vocabMu.Unlock()
-	if vocabCache.words == nil || vocabCache.version != v {
+	out, _ := s.words.get(s, func() (map[string]int, error) {
 		words := map[string]int{}
-		all, err := s.strings("SELECT words FROM photos WHERE copies>0")
-		if err == nil {
-			for _, line := range all {
-				for _, w := range strings.Fields(line) {
-					if !unicode.IsDigit(rune(w[0])) {
-						words[w]++
-					}
+		var last int64
+		if err := s.db.QueryRow("SELECT COALESCE(MAX(id),0) FROM photos").Scan(&last); err != nil {
+			return nil, err
+		}
+		for from := int64(0); from < last; from += 20000 {
+			var lines sql.NullString
+			if err := s.db.QueryRow("SELECT group_concat(words, ' ') FROM photos WHERE copies>0 AND id>? AND id<=?", from, from+20000).Scan(&lines); err != nil {
+				return nil, err
+			}
+			for w := range strings.FieldsSeq(lines.String) {
+				if !unicode.IsDigit(rune(w[0])) {
+					words[w]++
 				}
 			}
-			vocabCache = vocab{v, words}
 		}
-	}
-	out := vocabCache.words
-	for _, x := range sources {
-		for _, w := range strings.Fields(addWords("", x.Name, x.Label, x.KeptIn, x.Colour)) {
-			out[w]++
+		for _, x := range sources {
+			for _, w := range strings.Fields(addWords("", x.Name, x.Label, x.KeptIn, x.Colour)) {
+				words[w]++
+			}
 		}
-	}
+		return words, nil
+	})
 	return out
 }
 
@@ -472,7 +466,28 @@ func distance(a, b string, limit int) int {
 
 // Search returns every matching photo, newest first.
 func (s *Store) Search(q Query) ([]int64, error) {
-	return s.ints("SELECT id FROM photos WHERE "+strings.Join(q.where, " AND ")+" ORDER BY taken DESC, id DESC", q.args...)
+	// Sorting here is much quicker than asking the database to.
+	var rows sql.NullString
+	if err := s.db.QueryRow("SELECT group_concat(taken||char(31)||id, char(30)) FROM photos WHERE "+strings.Join(q.where, " AND "), q.args...).Scan(&rows); err != nil || rows.String == "" {
+		return nil, err
+	}
+	type hit struct {
+		taken string
+		id    int64
+	}
+	hits := make([]hit, 0, strings.Count(rows.String, rowSep)+1)
+	for r := range strings.SplitSeq(rows.String, rowSep) {
+		taken, id, _ := strings.Cut(r, fieldSep)
+		hits = append(hits, hit{taken, atoi(id)})
+	}
+	slices.SortFunc(hits, func(a, b hit) int {
+		return cmp.Or(strings.Compare(b.taken, a.taken), cmp.Compare(b.id, a.id))
+	})
+	ids := make([]int64, len(hits))
+	for i, h := range hits {
+		ids[i] = h.id
+	}
+	return ids, nil
 }
 
 // SearchImmich keeps the photos from Immich's guesses that we know about and

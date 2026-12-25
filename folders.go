@@ -10,7 +10,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"sync"
 )
 
 // The words that keep a folder out unless someone changes them in Settings.
@@ -68,68 +67,82 @@ func (f Folder) Link() string {
 }
 
 type folderIndex struct {
-	version  int64
 	children map[string][]string // "source:dir" -> dirs directly inside
 	folders  map[string]*Folder
 }
 
-var (
-	foldersMu    sync.Mutex
-	foldersCache *folderIndex
-)
-
-func folderKey(source int64, dir string) string { return fmt.Sprintf("%d:%s", source, dir) }
+func folderKey(source int64, dir string) string { return strconv.FormatInt(source, 10) + ":" + dir }
 
 // folderTree works her folders out from the photos we know about, so it also
 // works for sticks that aren't plugged in.
 func (a *App) folderTree() (*folderIndex, error) {
-	v := a.store.version.Load()
-	foldersMu.Lock()
-	defer foldersMu.Unlock()
-	if foldersCache != nil && foldersCache.version == v {
-		return foldersCache, nil
-	}
-	rows, err := a.store.db.Query("SELECT c.source_id, c.path, p.hash, p.ok, p.fav FROM copies c JOIN photos p ON p.id=c.photo_id ORDER BY p.fav DESC, c.path")
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	x := &folderIndex{version: v, children: map[string][]string{}, folders: map[string]*Folder{}}
-	for rows.Next() {
-		var source int64
-		var file, hash string
-		var ok, fav bool
-		if err := rows.Scan(&source, &file, &hash, &ok, &fav); err != nil {
+	return a.tree.get(a.store, func() (*folderIndex, error) {
+		x := &folderIndex{children: map[string][]string{}, folders: map[string]*Folder{}}
+		// First what's directly in each folder, then add those up.
+		type place struct {
+			source int64
+			dir    string
+		}
+		type tally struct {
+			count       int
+			favs, plain []string
+		}
+		here := map[place]*tally{}
+		err := a.store.everyCopy("1=1", func(r []string) {
+			source, file, hash, ok, fav := atoi(r[0]), r[1], r[2], r[3] == "1", r[4] == "1"
+			at := place{source, parent(file)}
+			t := here[at]
+			if t == nil {
+				t = &tally{}
+				here[at] = t
+			}
+			t.count++
+			if ok && fav && len(t.favs) < 3 {
+				t.favs = append(t.favs, hash)
+			} else if ok && !fav && len(t.plain) < 3 {
+				t.plain = append(t.plain, hash)
+			}
+		}, "c.source_id", "c.path", "p.hash", "p.ok", "p.fav")
+		if err != nil {
 			return nil, err
 		}
-		for dir := parent(file); ; dir = parent(dir) {
-			key := folderKey(source, dir)
-			f := x.folders[key]
-			if f == nil {
-				f = &Folder{Source: source, Path: dir, Name: path.Base("/" + dir)}
-				x.folders[key] = f
-				if dir != "" {
-					up := folderKey(source, parent(dir))
-					x.children[up] = append(x.children[up], dir)
+		places := make([]place, 0, len(here))
+		for at := range here {
+			places = append(places, at)
+		}
+		sort.Slice(places, func(i, j int) bool { return places[i].dir < places[j].dir })
+		favs := map[*Folder]int{}
+		for _, at := range places {
+			t := here[at]
+			for dir := at.dir; ; dir = parent(dir) {
+				key := folderKey(at.source, dir)
+				f := x.folders[key]
+				if f == nil {
+					f = &Folder{Source: at.source, Path: dir, Name: path.Base("/" + dir)}
+					x.folders[key] = f
+					if dir != "" {
+						up := folderKey(at.source, parent(dir))
+						x.children[up] = append(x.children[up], dir)
+					}
+				}
+				f.Count += t.count
+				// Favorites go in front.
+				covers := slices.Concat(f.Covers[:favs[f]], t.favs, f.Covers[favs[f]:], t.plain)
+				favs[f] = min(3, favs[f]+len(t.favs))
+				f.Covers = covers[:min(3, len(covers))]
+				if dir == "" {
+					break
 				}
 			}
-			f.Count++
-			if ok && len(f.Covers) < 3 {
-				f.Covers = append(f.Covers, hash)
-			}
-			if dir == "" {
-				break
+		}
+		for key, dirs := range x.children {
+			sort.Slice(dirs, func(i, j int) bool { return naturalLess(dirs[i], dirs[j]) })
+			if f := x.folders[key]; f != nil {
+				f.Subs = len(dirs)
 			}
 		}
-	}
-	for key, dirs := range x.children {
-		sort.Slice(dirs, func(i, j int) bool { return naturalLess(dirs[i], dirs[j]) })
-		if f := x.folders[key]; f != nil {
-			f.Subs = len(dirs)
-		}
-	}
-	foldersCache = x
-	return x, rows.Err()
+		return x, nil
+	})
 }
 
 func parent(p string) string {

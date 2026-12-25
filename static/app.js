@@ -54,12 +54,13 @@
     useFull(img).then(middle);
   }
 
-  // Swap in the full-size original once it has arrived, keeping the preview if it can't.
+  // Only a small picture is kept on the computer. Swap in the real photo when
+  // its stick (or the computer, or the family server) has it.
   function useFull(img) {
-    if (!canOpenFull() || img.dataset.isFull) return Promise.resolve();
+    if (!img || !canOpenFull() || img.dataset.isFull) return Promise.resolve();
     return new Promise(done => {
       const big = new Image();
-      big.onload = () => { img.src = big.src; img.dataset.isFull = 1; done(); };
+      big.onload = () => { img.src = big.src; img.dataset.isFull = 1; img.classList.remove('small'); done(); };
       big.onerror = () => done();
       big.src = img.dataset.full;
     });
@@ -117,7 +118,15 @@
     if (e.target.id === 'q') window.scrollTo(0, 0);
   });
 
+  let looked = null;
   document.addEventListener('htmx:afterSettle', () => {
+    // The "where is it" card is replaced when a stick comes or goes: try again then.
+    const img = $('#viewer .photo'), where = $('#where');
+    if (img && !img.dataset.isFull && canOpenFull() && looked !== where) {
+      looked = where;
+      // Not while she's flicking past.
+      setTimeout(() => { if (img.isConnected) useFull(img); }, 120);
+    }
     const s = $('#status');
     if (!s || !s.dataset.arrivals) return;
     const before = arrivals;

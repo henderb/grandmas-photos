@@ -28,7 +28,7 @@ It never deletes anything from Immich.
 
 ## Where things are kept
 
-`%LOCALAPPDATA%\GrandmasPhotos` holds the catalog (`photos.db`), a week of daily backups, previews and `log.txt`.
+`%LOCALAPPDATA%\GrandmasPhotos` holds the catalog (`photos.db`), daily backups, one small picture per photo (about 10 KB each) and `log.txt`.
 
 ## For developers
 
