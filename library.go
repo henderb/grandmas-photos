@@ -142,7 +142,7 @@ func (l *Library) Online() []int64 {
 	return out
 }
 
-// Busy is true while any stick is being read, so other work can stay out of the way.
+// Busy is true while any stick is being read or copied.
 func (l *Library) Busy() bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()

@@ -312,17 +312,22 @@ func (im *Immich) Run(ctx context.Context) {
 		}
 		if time.Since(lastPeople) > 30*time.Minute {
 			if err := im.syncPeople(ctx, c); err != nil {
+				log.Printf("immich names: %v", err)
 				if im.failed(err) {
 					continue
 				}
-				wait(pause)
-				pause = min(pause*2, 30*time.Minute)
-				continue
+				// Names are a nicety: if only they fail, photos can still go.
+				if answered := (statusError{}); !errors.As(err, &answered) {
+					wait(pause)
+					pause = min(pause*2, 30*time.Minute)
+					continue
+				}
 			}
 			lastPeople = time.Now()
 		}
-		// Reading a stick and uploading from it at once makes both crawl.
-		if !c.Send || im.lib.Busy() {
+		// This carries on while sticks are being read: the first read of a big
+		// collection takes hours, and sending is slow enough not to get in its way.
+		if !c.Send {
 			wait(10 * time.Second)
 			continue
 		}
@@ -355,6 +360,9 @@ func (im *Immich) failed(err error) bool {
 		return true
 	}
 	im.trouble = "I can’t reach Immich just now. I’ll keep trying."
+	if answered := (statusError{}); errors.As(err, &answered) {
+		im.trouble = fmt.Sprintf("Immich had a problem (error %d). I’ll keep trying.", answered.code)
+	}
 	return false
 }
 
