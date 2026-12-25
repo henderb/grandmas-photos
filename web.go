@@ -185,6 +185,7 @@ const pageSize = 80
 type Tile struct {
 	Photo
 	Ratio   string
+	Name    string // if someone named the file
 	Heading string // set on the first photo of each month
 	Sticks  []Source
 	OnPC    bool
@@ -324,6 +325,7 @@ func (a *App) tiles(ids []int64, headings bool) ([]Tile, error) {
 		if p.W > 0 && p.H > 0 {
 			t.Ratio = fmt.Sprintf("%.3f", min(2.4, max(0.62, float64(p.W)/float64(p.H))))
 		}
+		_, t.Name = bestCopy(copies[p.ID])
 		t.Sticks, t.OnPC, t.Here = a.homes(copies[p.ID], sources)
 		if h := monthText(p); headings && h != last {
 			t.Heading, last = h, h
@@ -421,6 +423,7 @@ type View struct {
 	Pos, Total int
 	When       string
 	DateInput  string
+	FileName   string
 	InFolder   *Crumb
 	Where      Where
 }
@@ -458,8 +461,10 @@ func (a *App) view(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	if len(copies) > 0 {
-		if dir := parent(copies[0].Path); dir != "" {
-			v.InFolder = &Crumb{path.Base(dir), Folder{Source: copies[0].SourceID, Path: dir}.Link()}
+		c, _ := bestCopy(copies)
+		v.FileName = path.Base(c.Path)
+		if dir := parent(c.Path); dir != "" {
+			v.InFolder = &Crumb{path.Base(dir), Folder{Source: c.SourceID, Path: dir}.Link()}
 		}
 	}
 	if v.Where, err = a.whereIs(p); err != nil {

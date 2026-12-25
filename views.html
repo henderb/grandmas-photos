@@ -116,10 +116,11 @@
 
 {{define "tiles"}}{{$list := .List}}{{range .Tiles}}
 {{if .Heading}}<i class="fill"></i><h2 class="month">{{.Heading}}</h2>{{end}}
-<button class="tile" style="--r:{{.Ratio}}" hx-get="/view/{{.ID}}?list={{q $list}}" hx-target="#viewer" data-id="{{.ID}}" aria-label="{{if eq .Kind "video"}}Video{{else}}Photo{{end}}, {{when .Photo}}{{if .Note}}, {{.Note}}{{end}}">
+<button class="tile" style="--r:{{.Ratio}}" hx-get="/view/{{.ID}}?list={{q $list}}" hx-target="#viewer" data-id="{{.ID}}" aria-label="{{if eq .Kind "video"}}Video{{else}}Photo{{end}}, {{when .Photo}}{{if .Name}}, {{.Name}}{{end}}{{if .Note}}, {{.Note}}{{end}}">
   {{if .OK}}<img src="/thumb/{{.Hash}}?v=4" alt="" loading="lazy">{{else}}<span class="nopic">{{if eq .Kind "video"}}Video{{else}}No picture{{end}}</span>{{end}}
   {{if eq .Kind "video"}}<span class="play">▶</span>{{end}}
   {{if .Fav}}<span class="heart">♥</span>{{end}}
+  {{if .Name}}<span class="name">{{.Name}}</span>{{end}}
   {{if and .Sticks (not .OnPC)}}{{with index .Sticks 0}}<span class="on">{{stick .Colour .Number}}</span>{{end}}{{end}}
 </button>{{end}}{{end}}
 
@@ -148,6 +149,7 @@
     <h2 id="when">{{.When}}</h2>
     {{if .Place}}<p class="place">{{.Place}}</p>{{end}}
     {{if .People}}<p class="people">{{.People}}</p>{{end}}
+    {{with .FileName}}<p class="filename">Picture name: <b>{{.}}</b></p>{{end}}
     {{with .InFolder}}<p>In the folder <a href="{{.Link}}"><b>{{.Name}}</b></a></p>{{end}}
     {{template "where" .Where}}
     <div class="actions">
