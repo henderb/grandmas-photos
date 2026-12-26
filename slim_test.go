@@ -122,7 +122,7 @@ func TestShelvesSticksAndFolders(t *testing.T) {
 		t.Fatalf("%+v %v", years, err)
 	}
 	stats, err := s.StickStats(l.pcID)
-	if st := stats[red.ID]; err != nil || st.Photos != 6 || st.Videos != 1 || st.NotOnPC != 6 || st.From != 1999 || st.To != 2003 || len(st.Covers) != 4 || st.Covers[0] != "b4" {
+	if st := stats[red.ID]; err != nil || st.Photos != 6 || st.Videos != 1 || st.From != 1999 || st.To != 2003 || len(st.Covers) != 4 || st.Covers[0] != "b4" {
 		t.Fatalf("%+v %v", st, err)
 	}
 	tree, err := a.folderTree()

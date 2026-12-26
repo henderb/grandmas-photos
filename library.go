@@ -43,7 +43,6 @@ type Finished struct {
 
 // Job is work in progress on one stick or on the computer.
 type Job struct {
-	Copying            bool // making a safe copy, rather than looking
 	Total, Done, Added atomic.Int64
 	cancel             context.CancelFunc
 }
@@ -181,9 +180,9 @@ func (l *Library) Find(copies []Copy) string {
 	return ""
 }
 
-func (l *Library) start(ctx context.Context, id int64, copying bool, work func(context.Context, *Job) error, done func(*Job) string) {
+func (l *Library) start(ctx context.Context, id int64, work func(context.Context, *Job) error, done func(*Job) string) {
 	ctx, cancel := context.WithCancel(ctx)
-	job := &Job{Copying: copying, cancel: cancel}
+	job := &Job{cancel: cancel}
 	l.mu.Lock()
 	if l.jobs[id] != nil {
 		l.mu.Unlock()
@@ -200,7 +199,7 @@ func (l *Library) start(ctx context.Context, id int64, copying bool, work func(c
 			log.Printf("source %d: %v", id, err)
 		}
 		msg := done(job)
-		if job.Added.Load() > 0 && !copying {
+		if job.Added.Load() > 0 {
 			l.arrive()
 		}
 		l.mu.Lock()
@@ -214,7 +213,7 @@ func (l *Library) start(ctx context.Context, id int64, copying bool, work func(c
 					msg = string(said)
 				}
 			}
-			l.finished[id] = Finished{msg, time.Now(), err != nil, copying || job.Added.Load() > 0}
+			l.finished[id] = Finished{msg, time.Now(), err != nil, job.Added.Load() > 0}
 		}
 	}()
 }
@@ -226,7 +225,7 @@ func (s sayable) Error() string { return string(s) }
 
 // LookAt starts reading a stick, or the computer's photo folders.
 func (l *Library) LookAt(ctx context.Context, id int64) {
-	l.start(ctx, id, false, func(ctx context.Context, j *Job) error { return l.scan(ctx, id, j) }, func(j *Job) string {
+	l.start(ctx, id, func(ctx context.Context, j *Job) error { return l.scan(ctx, id, j) }, func(j *Job) string {
 		switch n := j.Added.Load(); n {
 		case 0:
 			return "Nothing new on this one."
@@ -611,77 +610,6 @@ func freeName(to, from string) string {
 			return ""
 		}
 	}
-}
-
-// KeepSafeCopy copies everything on a stick that isn't already on the computer.
-func (l *Library) KeepSafeCopy(ctx context.Context, src Source) {
-	name := src.Title()
-	if src.Name != "" {
-		name += " - " + safeName(src.Name)
-	}
-	pictures, _, _ := homeFolders()
-	dest := filepath.Join(pictures, "Copied from sticks", name)
-	l.start(ctx, src.ID, true, func(ctx context.Context, j *Job) error {
-		all, err := l.store.copyRows("source_id=? AND photo_id NOT IN (SELECT photo_id FROM copies WHERE source_id=?) ORDER BY path", src.ID, l.pcID)
-		if err != nil {
-			return err
-		}
-		var need int64
-		for _, c := range all {
-			need += c.Size
-		}
-		if err := os.MkdirAll(dest, 0o755); err != nil {
-			return err
-		}
-		if free := freeSpace(dest); need+(2<<30) > free {
-			return sayable("There isn’t enough room on this computer to copy this stick, so I haven’t copied anything.")
-		}
-		j.Total.Store(int64(len(all)))
-		failed := 0
-		for _, c := range all {
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			from := l.FullPath(c)
-			if from == "" {
-				return errors.New("stick went away")
-			}
-			to := filepath.Join(dest, filepath.FromSlash(c.Path))
-			err := os.MkdirAll(filepath.Dir(to), 0o755)
-			if err == nil {
-				if to = freeName(to, from); to != "" {
-					err = copyFile(from, to)
-				}
-			}
-			if err != nil {
-				log.Printf("safe copy %s: %v", from, err)
-				failed++
-			} else {
-				j.Added.Add(1)
-			}
-			j.Done.Add(1)
-		}
-		if failed > 0 {
-			return sayable(fmt.Sprintf("I copied %s, but %s could not be read. The stick may be wearing out.", plural(int(j.Added.Load()), "photo"), plural(failed, "photo")))
-		}
-		return nil
-	}, func(j *Job) string {
-		go l.LookAt(ctx, l.pcID)
-		if j.Added.Load() == 0 {
-			return "Everything on this stick was already on the computer."
-		}
-		return fmt.Sprintf("%s copied safely to this computer, in your Pictures folder.", plural(int(j.Added.Load()), "photo"))
-	})
-}
-
-func safeName(s string) string {
-	s = strings.Map(func(r rune) rune {
-		if r < 32 || strings.ContainsRune(`<>:"/\|?*`, r) {
-			return -1
-		}
-		return r
-	}, s)
-	return strings.TrimRight(strings.TrimSpace(s), ".")
 }
 
 func plural(n int, word string) string {

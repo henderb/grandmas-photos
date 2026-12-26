@@ -102,7 +102,6 @@ func (a *App) Handler() http.Handler {
 	handle("GET /sticks/labels", a.labels)
 	handle("GET /sticks/{id}", a.editStick)
 	handle("POST /sticks/{id}", a.saveStick)
-	handle("POST /sticks/{id}/copy", a.copyStick)
 	handle("POST /sticks/{id}/forget", a.forgetStick)
 	handle("GET /settings", a.settings)
 	handle("POST /settings", a.saveSettings)
@@ -742,8 +741,8 @@ func (a *App) full(w http.ResponseWriter, r *http.Request) error {
 
 type Notice struct {
 	Source
-	New, Working, Copying bool
-	Done                  string
+	New, Working bool
+	Done         string
 }
 
 // lastSeen is when our window last checked in, proof that it's drawing.
@@ -761,7 +760,7 @@ func (a *App) status(w http.ResponseWriter, r *http.Request) error {
 	for _, s := range sources {
 		_, here := a.lib.online[s.ID]
 		job := a.lib.jobs[s.ID]
-		n := Notice{Source: s, New: s.IsStick() && !s.Named && s.Number > 0, Working: job != nil, Copying: job != nil && job.Copying, Done: a.lib.finished[s.ID].Text}
+		n := Notice{Source: s, New: s.IsStick() && !s.Named && s.Number > 0, Working: job != nil, Done: a.lib.finished[s.ID].Text}
 		// Good news needn't stay up all day if she leaves the stick in.
 		if f := a.lib.finished[s.ID]; !f.Trouble && (time.Since(f.At) > 3*time.Minute || !f.News && (n.New || time.Since(f.At) > 15*time.Second)) {
 			n.Done = ""
@@ -798,7 +797,7 @@ func (a *App) progress(w http.ResponseWriter, r *http.Request) error {
 		w.WriteHeader(http.StatusNoContent)
 		return nil
 	}
-	return a.render(w, "progress", map[string]any{"Done": int(job.Done.Load()), "Total": int(job.Total.Load()), "Copying": job.Copying})
+	return a.render(w, "progress", map[string]any{"Done": int(job.Done.Load()), "Total": int(job.Total.Load())})
 }
 
 func (a *App) look(w http.ResponseWriter, r *http.Request) error {
@@ -814,7 +813,7 @@ func (a *App) look(w http.ResponseWriter, r *http.Request) error {
 type StickCard struct {
 	Source
 	SourceStats
-	Here, Busy bool
+	Here bool
 }
 
 func (a *App) stickCards() ([]StickCard, error) {
@@ -836,9 +835,6 @@ func (a *App) stickCards() ([]StickCard, error) {
 			st = &SourceStats{}
 		}
 		c := StickCard{Source: s, SourceStats: *st, Here: a.lib.Here(s.ID)}
-		a.lib.mu.Lock()
-		c.Busy = a.lib.jobs[s.ID] != nil
-		a.lib.mu.Unlock()
 		out = append(out, c)
 	}
 	// Plugged-in sticks first, then by number.
@@ -905,18 +901,6 @@ func (a *App) saveStick(w http.ResponseWriter, r *http.Request) error {
 	}
 	if err := a.store.NameSource(id(r), clip("name"), colour, clip("kept")); err != nil {
 		return err
-	}
-	http.Redirect(w, r, "/sticks", http.StatusSeeOther)
-	return nil
-}
-
-func (a *App) copyStick(w http.ResponseWriter, r *http.Request) error {
-	s, err := a.store.Source(id(r))
-	if err != nil {
-		return err
-	}
-	if a.lib.Root(s.ID) != "" {
-		a.lib.KeepSafeCopy(a.ctx, s)
 	}
 	http.Redirect(w, r, "/sticks", http.StatusSeeOther)
 	return nil

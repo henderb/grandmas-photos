@@ -484,7 +484,6 @@ func (s *Store) ForgetSource(id int64) error {
 }
 
 type SourceStats struct {
-	NotOnPC        int // photos that are nowhere on the computer
 	Photos, Videos int
 	From, To       int
 	Covers         []string
@@ -501,20 +500,11 @@ func (s *Store) StickStats(pc int64) (map[int64]*SourceStats, error) {
 		out, covers := map[int64]*SourceStats{}, map[int64][]cover{}
 		var last int64
 		var on []int64 // where the photo in hand is
-		done := func() {
-			if !slices.Contains(on, pc) {
-				for _, id := range on {
-					out[id].NotOnPC++
-				}
-			}
-			on = on[:0]
-		}
 		err := s.everyCopy("1=1", func(f []string) {
 			photo, source, video, ok := atoi(f[0]), atoi(f[1]), f[2] == "video", f[4] == "1"
 			c := cover{f[5] == "1", int(atoi(f[3])), f[6]}
 			if photo != last {
-				done()
-				last = photo
+				on, last = on[:0], photo
 			}
 			if slices.Contains(on, source) {
 				return // twice on the same stick
@@ -538,7 +528,6 @@ func (s *Store) StickStats(pc int64) (map[int64]*SourceStats, error) {
 		if err != nil {
 			return nil, err
 		}
-		done()
 		// Evenly spaced covers give a fair idea of what's on the stick.
 		const want = 4
 		for source, list := range covers {

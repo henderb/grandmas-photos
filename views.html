@@ -204,7 +204,7 @@
   <div>
   {{if not .Number}}<h2>{{if .Working}}Looking through this stick{{else}}There are no photos on this stick{{end}}</h2>
   {{else if .New}}<h2>This is a new one. I’ll call it Stick {{.Number}}.</h2><p>Put a sticker on it and write a big <b>{{.Number}}</b>.</p>
-  {{else if .Working}}<h2>{{if .Copying}}Copying {{.Title}} to this computer{{else}}Looking through {{.Title}}{{end}}</h2>
+  {{else if .Working}}<h2>Looking through {{.Title}}</h2>
   {{else}}<h2>{{.Title}} is done</h2>{{end}}
   {{if .Working}}<p>Please leave it plugged in. <span hx-get="/progress/{{.ID}}" hx-trigger="load, every 1s"></span></p>
   {{else if not .Number}}<p>I won’t keep track of this one. You can unplug it whenever you like.</p>
@@ -225,8 +225,7 @@
     {{if .Here}}<p class="ok">✓ Plugged in now</p>{{else if .KeptIn}}<p>Kept here: <b>{{.KeptIn}}</b></p>{{else}}<p>Last plugged in {{ago .LastSeen}}</p>{{end}}</div></header>
   <a class="covers" href="/?q=stick+{{.Number}}" aria-label="See the photos on {{.Title}}">{{range .Covers}}<img src="/thumb/{{.}}?v=4" alt="">{{else}}<span>No photos on this one</span>{{end}}</a>
   <p>{{if .Photos}}{{plural .Photos "photo"}}{{end}}{{if .Videos}}{{if .Photos}} and {{end}}{{plural .Videos "video"}}{{end}}{{if .From}}, {{if eq .From .To}}from {{.From}}{{else}}{{.From}} to {{.To}}{{end}}{{end}}</p>
-  <footer><a class="button main" href="/?q=stick+{{.Number}}">See its photos</a><a class="button" href="/sticks/{{.ID}}">Change name or color</a>
-  {{if and .Here .NotOnPC (not .Busy)}}<form method="post" action="/sticks/{{.ID}}/copy"><button class="button">Keep a safe copy on this computer</button></form>{{end}}</footer>
+  <footer><a class="button main" href="/?q=stick+{{.Number}}">See its photos</a><a class="button" href="/sticks/{{.ID}}">Change name or color</a></footer>
 </article>{{end}}
 </div>
 {{template "bottom" .}}{{end}}
