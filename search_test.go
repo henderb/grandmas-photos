@@ -100,6 +100,76 @@ func TestSearch(t *testing.T) {
 		}
 	}
 
+	// Plurals, both ways, and choices.
+	add(blue, "robin", "bird feeder/robin.jpg", "", day(2011, 3, 3), "photo")
+	add(blue, "owls", "birds/owls.jpg", "", day(2012, 3, 3), "photo")
+	add(blue, "pup", "puppies/a.jpg", "", day(2012, 4, 4), "photo")
+	add(blue, "church", "Old church/a.jpg", "", day(2013, 3, 3), "photo")
+	add(blue, "jack", "Jack/a.jpg", "", day(2009, 8, 8), "photo")
+	add(blue, "jack2", "Jack/b.jpg", "", day(2014, 8, 8), "photo")
+	add(blue, "falls", "Water Falls/a.jpg", "", day(2010, 8, 8), "photo")
+	add(blue, "bus", "bus/a.jpg", "", day(2010, 1, 8), "photo")
+	s.version.Add(1) // as at the end of reading a stick
+	ids, _ = s.ints("SELECT id FROM photos")
+	for _, id := range ids {
+		p, _ := s.Photo(id)
+		names[id] = p.Hash
+	}
+	for q, want := range map[string]string{
+		"birds":                    "[owls robin]",
+		"bird":                     "[owls robin]",
+		"puppy":                    "[pup]",
+		"puppies":                  "[pup]",
+		"old churches":             "[church]",
+		"buses":                    "[bus]",
+		"emma or jack":             "[jack2 jack emma]",
+		"emma OR jack 2009":        "[jack emma]",
+		"2009 emma or jack":        "[jack emma]",
+		"emma or jack or birds":    "[jack2 owls robin jack emma]",
+		"emma, jack or birds":      "[jack2 owls robin jack emma]",
+		"emma, jack, or birds":     "[jack2 owls robin jack emma]",
+		"jack 2009 or 2014":        "[jack2 jack]",
+		"2009 or 2014 jack":        "[jack2 jack]",
+		"jack 2014 or emma 2009":   "[jack2 emma]",
+		"june or july 2015":        "[clip]",
+		"water falls or puppies":   "[pup falls]",
+		"videos or 2014":           "[clip jack2]",
+		"christmas or 2014":        "[tree xmas15 jack2]",
+		"jack in 2009 or 2014":     "[jack2 jack]",
+		"birds or jack in 2011":    "[robin]",
+		"emma or":                  "[emma]",
+		"or":                       "[tree xmas15 clip jack2 church pup owls robin falls bus jack emma]",
+		"Portland, OR":             "[xmas15]",
+		"Portland, OR 2015":        "[xmas15]",
+		"photos or videos of jack": "[jack2 jack]",
+		"emmma or jackk 2009":      "[jack emma]",
+		"stick 2 or stick 1 2016":  "[tree]",
+	} {
+		sources, _ := s.Sources()
+		parsed := s.Parse(q, sources)
+		got, err := s.Search(parsed)
+		if err != nil {
+			t.Fatalf("%q: %v", q, err)
+		}
+		var list []string
+		for _, id := range got {
+			list = append(list, names[id])
+		}
+		if fmt.Sprint(list) != want {
+			t.Errorf("%q: got %v, want %s (understood %q)", q, list, want, parsed.Labels)
+		}
+	}
+	both := s.Parse("dogs or cats at the beach 2015", nil)
+	if fmt.Sprint(both.Visual) != "[dogs or cats beach]" || fmt.Sprint(both.Labels) != "[“dogs” or “cats” “beach” 2015]" {
+		t.Errorf("%q %q", both.Visual, both.Labels)
+	}
+	apart := s.Parse("birds in portland or fish in seattle", nil)
+	if fmt.Sprint(apart.Labels) != "[“birds” + “portland” or “fish” + “seattle”]" {
+		t.Errorf("%q", apart.Labels)
+	}
+	s.db.Exec("DELETE FROM copies WHERE photo_id>4")
+	s.db.Exec("DELETE FROM photos WHERE id>4")
+
 	// Forgetting a stick hides only what was nowhere else.
 	if err := s.ForgetSource(red.ID); err != nil {
 		t.Fatal(err)

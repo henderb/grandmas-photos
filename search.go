@@ -178,9 +178,14 @@ var (
 
 func ymd(t time.Time) string { return t.Format("2006-01-02") }
 
-// Parse turns plain words into conditions. Everything typed must match.
-func (s *Store) Parse(text string, sources []Source) Query {
-	q := Query{where: []string{"copies>0"}, strict: []string{"copies>0"}}
+// understand reads one side of an "or". Everything in it must match.
+func (s *Store) understand(text string, sources []Source, q *Query) (parts []clue) {
+	fact := func(kind, label, cond string, args ...any) {
+		parts = append(parts, clue{kind: kind, label: label, cond: cond, args: args, fact: true})
+	}
+	look := func(kind, word, label, cond string, args ...any) {
+		parts = append(parts, clue{kind: kind, label: label, cond: cond, args: args, visual: word})
+	}
 	today := time.Now()
 	take := func(re *regexp.Regexp, fn func(m []string)) {
 		for {
@@ -193,7 +198,7 @@ func (s *Store) Parse(text string, sources []Source) Query {
 		}
 	}
 	between := func(label string, from, to time.Time) {
-		q.must(label, "taken >= ? AND taken < ?", ymd(from), ymd(to))
+		fact("when", label, "taken >= ? AND taken < ?", ymd(from), ymd(to))
 	}
 	take(phrases, func(m []string) {
 		p := strings.ToLower(m[1])
@@ -202,9 +207,9 @@ func (s *Store) Parse(text string, sources []Source) Query {
 		first := time.Date(y, mo, 1, 0, 0, 0, 0, time.Local)
 		switch {
 		case p == "this year":
-			q.must("This year", "year=?", y)
+			fact("year", "This year", "year=?", y)
 		case p == "last year":
-			q.must("Last year", "year=?", y-1)
+			fact("year", "Last year", "year=?", y-1)
 		case p == "this month":
 			between("This month", first, first.AddDate(0, 1, 0))
 		case p == "last month":
@@ -218,24 +223,24 @@ func (s *Store) Parse(text string, sources []Source) Query {
 		case p == "yesterday":
 			between("Yesterday", day.AddDate(0, 0, -1), day)
 		case p == "on this day":
-			q.must(today.Format("January 2")+", any year", "md=? AND date_rank>=?", int(mo)*100+d, rankName)
+			fact("season", today.Format("January 2")+", any year", "md=? AND date_rank>=?", int(mo)*100+d, rankName)
 		case p == "last christmas":
 			if mo == 12 && d > 26 {
 				y++
 			}
-			q.must(fmt.Sprintf("Christmas %d", y-1), "year=? AND md BETWEEN 1220 AND 1231", y-1)
+			fact("when", fmt.Sprintf("Christmas %d", y-1), "year=? AND md BETWEEN 1220 AND 1231", y-1)
 		case strings.HasPrefix(p, "new year"):
-			q.must("New Year", "md=1231 OR md=101 OR words LIKE '% new year%'")
+			fact("season", "New Year", "md=1231 OR md=101 OR words LIKE '% new year%'")
 		default:
-			q.must("4th of July", "md=704")
+			fact("season", "4th of July", "md=704")
 		}
 	})
 	take(yearSpan, func(m []string) {
-		q.must(m[1]+" to "+m[2], "year BETWEEN ? AND ?", m[1], m[2])
+		fact("year", m[1]+" to "+m[2], "year BETWEEN ? AND ?", m[1], m[2])
 	})
 	take(decade, func(m []string) {
 		from, _ := strconv.Atoi(m[1] + "0")
-		q.must(fmt.Sprintf("the %ds", from), "year BETWEEN ? AND ?", from, from+9)
+		fact("year", fmt.Sprintf("the %ds", from), "year BETWEEN ? AND ?", from, from+9)
 	})
 	take(stickNo, func(m []string) {
 		n, _ := strconv.Atoi(m[1])
@@ -245,12 +250,12 @@ func (s *Store) Parse(text string, sources []Source) Query {
 				id = x.ID
 			}
 		}
-		q.must("on Stick "+m[1], "id IN (SELECT photo_id FROM copies WHERE source_id=?)", id)
+		fact("place", "on Stick "+m[1], "id IN (SELECT photo_id FROM copies WHERE source_id=?)", id)
 	})
 	take(thisPC, func([]string) {
 		for _, x := range sources {
 			if !x.IsStick() {
-				q.must("on this computer", "id IN (SELECT photo_id FROM copies WHERE source_id=?)", x.ID)
+				fact("place", "on this computer", "id IN (SELECT photo_id FROM copies WHERE source_id=?)", x.ID)
 			}
 		}
 	})
@@ -272,15 +277,15 @@ func (s *Store) Parse(text string, sources []Source) Query {
 			continue
 		}
 		if n, err := strconv.Atoi(w); err == nil && len(w) == 4 && n >= 1900 && n <= today.Year()+1 {
-			q.must(w, "year=?", n)
+			fact("year", w, "year=?", n)
 			continue
 		}
 		switch w {
 		case "favourite", "favourites", "favorite", "favorites", "favs":
-			q.must("Favorites", "fav=1")
+			fact("favorite", "Favorites", "fav=1")
 			continue
 		case "video", "videos", "movie", "movies", "film", "films":
-			q.must("Videos", "kind='video'")
+			fact("video", "Videos", "kind='video'")
 			continue
 		case "th", "st", "nd", "rd", "s":
 			if i > 0 && (used[i-1] || isDay(i-1) > 0) {
@@ -292,7 +297,7 @@ func (s *Store) Parse(text string, sources []Source) Query {
 		}
 		dw, ok := dateWords[w]
 		if !ok {
-			w, dw, ok = s.correct(w, sources, &q)
+			w, dw, ok = s.correct(w, sources, q)
 		}
 		if ok {
 			if mi := monthIndex(dw.label); mi > 0 {
@@ -312,16 +317,15 @@ func (s *Store) Parse(text string, sources []Source) Query {
 					day = 0
 				}
 				if day > 0 {
-					q.must(fmt.Sprintf("%s %d", dw.label, day), "md=?", mi*100+day)
+					fact("season", fmt.Sprintf("%s %d", dw.label, day), "md=?", mi*100+day)
 					continue
 				}
 			}
 			cond, arg := dw.cond+" OR words LIKE ?", "% "+w+"%"
 			if monthIndex(dw.label) > 0 {
-				q.must(dw.label, cond, arg)
+				fact("season", dw.label, cond, arg)
 			} else {
-				q.and(dw.label, cond, arg)
-				q.Visual = append(q.Visual, w)
+				look("season", w, dw.label, cond, arg)
 			}
 			continue
 		}
@@ -338,20 +342,25 @@ func (s *Store) Parse(text string, sources []Source) Query {
 			}
 		}
 		cond, args := "words LIKE ?", []any{"% " + w + "%"}
+		others := otherForms(w)
+		for _, o := range others {
+			cond += " OR words LIKE ?"
+			args = append(args, "% "+o+" %")
+		}
 		for _, x := range sources {
-			if x.IsStick() && strings.Contains(addWords("", x.Name, x.Label, x.KeptIn, x.Colour), " "+w) {
+			about := addWords("", x.Name, x.Label, x.KeptIn, x.Colour)
+			if x.IsStick() && (strings.Contains(about, " "+w) || slices.ContainsFunc(others, func(o string) bool { return strings.Contains(about, " "+o+" ") })) {
 				// "red" or "church" finds everything on that stick.
 				cond += fmt.Sprintf(" OR id IN (SELECT photo_id FROM copies WHERE source_id=%d)", x.ID)
 			}
 		}
 		if s.isPerson(w) {
-			q.must("“"+w+"”", cond, args...)
+			fact("word", "“"+w+"”", cond, args...)
 			continue
 		}
-		q.and("“"+w+"”", cond, args...)
-		q.Visual = append(q.Visual, w)
+		look("word", w, "“"+w+"”", cond, args...)
 	}
-	return q
+	return parts
 }
 
 func monthIndex(label string) int {
@@ -375,6 +384,11 @@ func (s *Store) correct(w string, sources []Source, q *Query) (string, dateWord,
 	for k := range known {
 		if strings.HasPrefix(k, w) {
 			return w, dateWord{}, false
+		}
+	}
+	for _, o := range otherForms(w) {
+		if _, date := dateWords[o]; known[o] > 0 && !date {
+			return w, dateWord{}, false // "birds", when they're all called "bird"
 		}
 	}
 	limit := 1
