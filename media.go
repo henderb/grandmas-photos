@@ -79,6 +79,9 @@ func readMedia(path, kind string) (m Media, err error) {
 	if err != nil {
 		return m, err
 	}
+	if kind == "video" {
+		m.Original = movieDate(f, info.Size())
+	}
 	if kind == "video" || info.Size() > wholeFile {
 		if m.Hash, err = fingerprint(f, info.Size()); err != nil {
 			return m, err

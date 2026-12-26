@@ -39,19 +39,20 @@ type App struct {
 	lib    *Library
 	immich *Immich
 	tree   remembered[*folderIndex]
+	unsure remembered[[]Folder]
 	token  string
 	views  *template.Template
 
 	mu    sync.Mutex
-	lists map[string][]int64 // the order photos were last shown in, per search
+	lists map[string]listing // the order photos were last shown in, per search
 }
 
 func NewApp(ctx context.Context, store *Store, lib *Library, im *Immich) *App {
 	raw := make([]byte, 24)
 	rand.Read(raw)
-	a := &App{ctx: ctx, store: store, lib: lib, immich: im, token: hex.EncodeToString(raw), lists: map[string][]int64{}}
+	a := &App{ctx: ctx, store: store, lib: lib, immich: im, token: hex.EncodeToString(raw), lists: map[string]listing{}}
 	a.views = template.Must(template.New("").Funcs(template.FuncMap{
-		"stick": stickPicture, "commas": commas, "plural": plural, "when": whenText, "ago": ago,
+		"stick": stickPicture, "commas": commas, "plural": plural, "when": whenText, "months": monthNames, "ago": ago,
 		"q": url.QueryEscape, "colors": func() []string { return stickColours }, "app": func() string { return appName },
 		"dict": func(kv ...any) map[string]any {
 			m := map[string]any{}
@@ -95,6 +96,9 @@ func (a *App) Handler() http.Handler {
 	handle("GET /progress/{id}", a.progress)
 	handle("GET /folders", a.foldersPage)
 	handle("POST /folders/leaveout", a.leaveFolderOut)
+	handle("GET /unsure", a.unsurePage)
+	handle("POST /unsure/date", a.dateFolder)
+	handle("POST /unsure/undo", a.undoDates)
 	handle("GET /tidy", a.tidy)
 	handle("POST /tidy", a.doTidy)
 	handle("POST /tidy/back", a.putBack)
@@ -185,6 +189,7 @@ type Tile struct {
 	Photo
 	Ratio   string
 	Name    string // if someone named the file
+	Alike   int    // how many near-identical shots this one stands for
 	Heading string // set on the first photo of each month
 	Sticks  []Source
 	OnPC    bool
@@ -226,8 +231,8 @@ func (a *App) results(q string, from int, fresh bool) (*Results, error) {
 		res.NoPhotosAtAll = len(res.Shelf) == 0
 		return res, err
 	}
-	ids := a.list(res.List)
-	if fresh || ids == nil {
+	found := a.list(res.List)
+	if fresh || found.ids == nil {
 		sources, err := a.store.Sources()
 		if err != nil {
 			return nil, err
@@ -236,17 +241,18 @@ func (a *App) results(q string, from int, fresh bool) (*Results, error) {
 		if res.Folder = folder; !folder {
 			query = a.store.Parse(q, sources)
 		}
-		if ids, err = a.store.Search(query); err != nil {
+		if found, err = a.store.find(query, a.store.Setting("stack", "1") == "1"); err != nil {
 			return nil, err
 		}
-		a.remember(res.List, ids)
+		a.remember(res.List, found)
 		res.Labels, res.Fixed = query.Labels, query.Fixed
 		if a.immich.Config().On() && len(query.Visual) > 0 {
 			res.Smart = strings.Join(query.Visual, " ")
-			res.SmartInstead = len(ids) > pageSize
+			res.SmartInstead = len(found.ids) > pageSize
 		}
 	}
-	res.Total = len(ids)
+	ids := found.ids
+	res.Total = found.total
 	if y, err := strconv.Atoi(q); err == nil && len(q) == 4 && from == 0 {
 		years, err := a.store.YearShelf() // newest first
 		if err != nil {
@@ -282,26 +288,29 @@ func (a *App) results(q string, from int, fresh bool) (*Results, error) {
 	if from > start && len(tiles) > 0 {
 		tiles = tiles[1:]
 	}
+	for i := range tiles {
+		tiles[i].Alike = len(found.stacks[tiles[i].ID])
+	}
 	res.Tiles = tiles
 	return res, nil
 }
 
-func (a *App) list(name string) []int64 {
+func (a *App) list(name string) listing {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return a.lists[name]
 }
 
-func (a *App) remember(name string, ids []int64) {
+func (a *App) remember(name string, l listing) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if len(a.lists) > 40 {
 		clear(a.lists)
 	}
-	if ids == nil {
-		ids = []int64{}
+	if l.ids == nil {
+		l.ids = []int64{}
 	}
-	a.lists[name] = ids
+	a.lists[name] = l
 }
 
 func (a *App) tiles(ids []int64, headings bool) ([]Tile, error) {
@@ -396,7 +405,11 @@ func (a *App) smart(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	already := map[int64]bool{}
-	for _, x := range a.list("q:" + q) {
+	seen := a.list("q:" + q)
+	for _, x := range seen.ids {
+		already[x] = true
+	}
+	for x := range seen.shown {
 		already[x] = true
 	}
 	fresh := ids[:0:0]
@@ -405,7 +418,7 @@ func (a *App) smart(w http.ResponseWriter, r *http.Request) error {
 			fresh = append(fresh, x)
 		}
 	}
-	a.remember(res.List, fresh)
+	a.remember(res.List, listing{ids: fresh, total: len(fresh)})
 	res.Total = len(fresh)
 	if res.Tiles, err = a.tiles(fresh, false); err != nil {
 		return err
@@ -423,6 +436,10 @@ type View struct {
 	When       string
 	DateInput  string
 	FileName   string
+	Lead       int64   // the one standing for its stack
+	Alike      []Photo // that stack, in the order taken
+	Unsure     bool
+	FileDate   string
 	InFolder   *Crumb
 	Where      Where
 }
@@ -445,8 +462,19 @@ func (a *App) view(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	v := View{Photo: p, List: r.URL.Query().Get("list"), When: whenText(p), DateInput: p.Taken[:10]}
-	ids := a.list(v.List)
-	if i := slices.Index(ids, p.ID); i >= 0 {
+	found := a.list(v.List)
+	ids := found.ids
+	v.Lead = found.lead(p.ID)
+	if stack := found.stacks[v.Lead]; len(stack) > 1 {
+		if v.Alike, err = a.store.Photos(stack); err != nil {
+			return err
+		}
+	}
+	v.Unsure = p.Date().Unsure()
+	if v.Unsure {
+		v.FileDate = parseTaken(p).Format("January 2006")
+	}
+	if i := slices.Index(ids, v.Lead); i >= 0 {
 		v.Pos, v.Total = i+1, len(ids)
 		if i > 0 {
 			v.Prev = ids[i-1]
@@ -543,12 +571,20 @@ func (a *App) note(w http.ResponseWriter, r *http.Request) error {
 }
 
 func (a *App) date(w http.ResponseWriter, r *http.Request) error {
-	t, err := time.ParseInLocation("2006-01-02", r.FormValue("date"), time.Local)
-	if err != nil || !plausible(t) {
+	var d Date
+	var err error
+	if r.FormValue("year") != "" {
+		d, err = roughDate(r)
+	} else {
+		d.Time, err = time.ParseInLocation("2006-01-02", r.FormValue("date"), time.Local)
+		d.Time = d.Add(12 * time.Hour)
+	}
+	if err != nil || !plausible(d.Time) {
 		_, err := io.WriteString(w, "That date doesn’t look right.")
 		return err
 	}
-	if err := a.store.SetDate(id(r), Date{Time: t.Add(12 * time.Hour), Rank: rankPerson}); err != nil {
+	d.Rank = rankPerson
+	if err := a.store.SetDate(id(r), d); err != nil {
 		return err
 	}
 	p, err := a.store.Photo(id(r))
@@ -926,13 +962,20 @@ func (a *App) settings(w http.ResponseWriter, r *http.Request) error { return a.
 
 func (a *App) showSettings(w http.ResponseWriter, trouble string) error {
 	return a.page(w, "settings", "Settings", "settings", "", map[string]any{
-		"Folders": strings.Join(a.lib.folders(), "\n"), "Words": a.store.Setting("private_words", privateWords), "LeftOut": a.store.Setting("left_out", ""), "Text": a.store.Setting("text", ""), "Dir": a.store.dir, "Version": version,
+		"Folders": strings.Join(a.lib.folders(), "\n"), "Words": a.store.Setting("private_words", privateWords), "LeftOut": a.store.Setting("left_out", ""), "Text": a.store.Setting("text", ""), "Stack": a.store.Setting("stack", "1") == "1", "Dir": a.store.dir, "Version": version,
 		"Immich": a.immich.Status(), "Trouble": trouble, "Permissions": strings.Join(immichPermissions, ", "),
 	})
 }
 
 func (a *App) saveSettings(w http.ResponseWriter, r *http.Request) error {
 	if err := a.store.SetSetting("text", r.FormValue("text")); err != nil {
+		return err
+	}
+	stack := "0"
+	if r.FormValue("stack") != "" {
+		stack = "1"
+	}
+	if err := a.store.SetSetting("stack", stack); err != nil {
 		return err
 	}
 	var folders []string
@@ -999,7 +1042,11 @@ func parseTaken(p Photo) time.Time {
 // whenText is honest about how sure we are.
 func whenText(p Photo) string {
 	t := parseTaken(p)
-	switch {
+	switch d := p.Date(); {
+	case d.Unsure():
+		return "Not sure when"
+	case d.MonthOnly:
+		return t.Format("January 2006")
 	case p.MD == 0:
 		return "Around " + t.Format("2006")
 	case p.DateRank >= rankName:
@@ -1010,6 +1057,9 @@ func whenText(p Photo) string {
 }
 
 func monthText(p Photo) string {
+	if p.Date().Unsure() {
+		return "Not sure when"
+	}
 	if p.MD == 0 {
 		return "Around " + fmt.Sprint(p.Year)
 	}

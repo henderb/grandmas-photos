@@ -1,7 +1,6 @@
 package main
 
 import (
-	"cmp"
 	"database/sql"
 	"fmt"
 	"regexp"
@@ -123,14 +122,14 @@ var dateWords = func() map[string]dateWord {
 		"thanksgiving": {"Thanksgiving time", "md BETWEEN 1121 AND 1129"},
 		"valentines":   {"Valentine’s Day", "md = 214"},
 		"easter":       {"Easter time", easterCond()},
-		"spring":       {"Spring", "md BETWEEN 301 AND 531"},
-		"summer":       {"Summer", "md BETWEEN 601 AND 831"},
-		"autumn":       {"Fall", "md BETWEEN 901 AND 1130"},
-		"fall":         {"Fall", "md BETWEEN 901 AND 1130"},
-		"winter":       {"Winter", "md >= 1201 OR md BETWEEN 101 AND 229"},
+		"spring":       {"Spring", "md BETWEEN 300 AND 531"},
+		"summer":       {"Summer", "md BETWEEN 600 AND 831"},
+		"autumn":       {"Fall", "md BETWEEN 900 AND 1130"},
+		"fall":         {"Fall", "md BETWEEN 900 AND 1130"},
+		"winter":       {"Winter", "md >= 1200 OR md BETWEEN 100 AND 229"},
 	}
 	for i, name := range months {
-		d := dateWord{strings.ToUpper(name[:1]) + name[1:], fmt.Sprintf("md BETWEEN %d AND %d", (i+1)*100+1, (i+1)*100+31)}
+		d := dateWord{strings.ToUpper(name[:1]) + name[1:], fmt.Sprintf("md BETWEEN %d AND %d", (i+1)*100, (i+1)*100+31)}
 		m[name] = d
 		if len(name) > 4 {
 			m[name[:3]] = d
@@ -171,7 +170,7 @@ var (
 	decade    = regexp.MustCompile(`\b((?:19|20)\d)0'?s\b`)
 	yearSpan  = regexp.MustCompile(`\b((?:19|20)\d\d)\s*(?:-|–|to)\s*((?:19|20)\d\d)\b`)
 	stickNo   = regexp.MustCompile(`(?i)\b(?:usb\s+)?stick\s*(?:number|no\.?|#)?\s*(\d+)\b`)
-	phrases   = regexp.MustCompile(`(?i)\b(this year|last year|this month|last month|last christmas|this week|last week|today|yesterday|on this day|new year'?s?(?: eve| day)?|(?:4th|fourth) of july|july (?:4th|fourth))\b`)
+	phrases   = regexp.MustCompile(`(?i)\b(this year|last year|this month|last month|last christmas|this week|last week|today|yesterday|on this day|not sure when|new year'?s?(?: eve| day)?|(?:4th|fourth) of july|july (?:4th|fourth))\b`)
 	thisPC    = regexp.MustCompile(`(?i)\b(?:on )?(?:this|the|my) computer\b`)
 	possessor = regexp.MustCompile(`['’]s\b`)
 )
@@ -198,7 +197,7 @@ func (s *Store) understand(text string, sources []Source, q *Query) (parts []clu
 		}
 	}
 	between := func(label string, from, to time.Time) {
-		fact("when", label, "taken >= ? AND taken < ?", ymd(from), ymd(to))
+		fact("when", label, "year>0 AND taken >= ? AND taken < ?", ymd(from), ymd(to))
 	}
 	take(phrases, func(m []string) {
 		p := strings.ToLower(m[1])
@@ -222,6 +221,8 @@ func (s *Store) understand(text string, sources []Source, q *Query) (parts []clu
 			between("Today", day, day.AddDate(0, 0, 1))
 		case p == "yesterday":
 			between("Yesterday", day.AddDate(0, 0, -1), day)
+		case p == "not sure when":
+			fact("year", "Not sure when", "year=0")
 		case p == "on this day":
 			fact("season", today.Format("January 2")+", any year", "md=? AND date_rank>=?", int(mo)*100+d, rankName)
 		case p == "last christmas":
@@ -476,32 +477,6 @@ func distance(a, b string, limit int) int {
 		prev2, prev = prev, cur
 	}
 	return prev[len(y)]
-}
-
-// Search returns every matching photo, newest first.
-func (s *Store) Search(q Query) ([]int64, error) {
-	// Sorting here is much quicker than asking the database to.
-	var rows sql.NullString
-	if err := s.db.QueryRow("SELECT group_concat(taken||char(31)||id, char(30)) FROM photos WHERE "+strings.Join(q.where, " AND "), q.args...).Scan(&rows); err != nil || rows.String == "" {
-		return nil, err
-	}
-	type hit struct {
-		taken string
-		id    int64
-	}
-	hits := make([]hit, 0, strings.Count(rows.String, rowSep)+1)
-	for r := range strings.SplitSeq(rows.String, rowSep) {
-		taken, id, _ := strings.Cut(r, fieldSep)
-		hits = append(hits, hit{taken, atoi(id)})
-	}
-	slices.SortFunc(hits, func(a, b hit) int {
-		return cmp.Or(strings.Compare(b.taken, a.taken), cmp.Compare(b.id, a.id))
-	})
-	ids := make([]int64, len(hits))
-	for i, h := range hits {
-		ids[i] = h.id
-	}
-	return ids, nil
 }
 
 // SearchImmich keeps the photos from Immich's guesses that we know about and

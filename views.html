@@ -55,9 +55,9 @@
 </div>
 {{else if .Shelf}}
 <h1>Your photos by year</h1>
-<div class="shelf">{{range .Shelf}}<a class="yearcard" href="/?q={{.Year}}">
+<div class="shelf">{{range .Shelf}}<a class="yearcard" href="{{if .Year}}/?q={{.Year}}{{else}}/unsure{{end}}">
   <span class="cover n{{len .Covers}}">{{range .Covers}}<img src="/thumb/{{.}}?v=4" alt="" loading="lazy">{{end}}</span>
-  <b>{{.Year}}</b> <span>{{plural .Count "photo"}}</span></a>{{end}}</div>
+  {{if .Year}}<b>{{.Year}}</b> <span>{{plural .Count "photo"}}</span>{{else}}<strong>Not sure when</strong><span class="howmany">{{plural .Count "photo"}}</span>{{end}}</a>{{end}}</div>
 {{else}}
 {{if and .First (not .Folder)}}
 <div class="found">
@@ -116,10 +116,11 @@
 
 {{define "tiles"}}{{$list := .List}}{{range .Tiles}}
 {{if .Heading}}<i class="fill"></i><h2 class="month">{{.Heading}}</h2>{{end}}
-<button class="tile" style="--r:{{.Ratio}}" hx-get="/view/{{.ID}}?list={{q $list}}" hx-target="#viewer" data-id="{{.ID}}" aria-label="{{if eq .Kind "video"}}Video{{else}}Photo{{end}}, {{when .Photo}}{{if .Name}}, {{.Name}}{{end}}{{if .Note}}, {{.Note}}{{end}}">
+<button class="tile" style="--r:{{.Ratio}}" hx-get="/view/{{.ID}}?list={{q $list}}" hx-target="#viewer" data-id="{{.ID}}" aria-label="{{if eq .Kind "video"}}Video{{else}}Photo{{end}}, {{when .Photo}}{{if .Name}}, {{.Name}}{{end}}{{if .Note}}, {{.Note}}{{end}}{{if .Alike}}, {{.Alike}} that look alike{{end}}">
   {{if .OK}}<img src="/thumb/{{.Hash}}?v=4" alt="" loading="lazy">{{else}}<span class="nopic">{{if eq .Kind "video"}}Video{{else}}No picture{{end}}</span>{{end}}
   {{if eq .Kind "video"}}<span class="play">▶</span>{{end}}
   {{if .Fav}}<span class="heart">♥</span>{{end}}
+  {{if .Alike}}<span class="alike">{{.Alike}} alike</span>{{end}}
   {{if .Name}}<span class="name">{{.Name}}</span>{{end}}
   {{if and .Sticks (not .OnPC)}}{{with index .Sticks 0}}<span class="on">{{stick .Colour .Number}}</span>{{end}}{{end}}
 </button>{{end}}{{end}}
@@ -131,8 +132,8 @@
 </div>{{end}}
 
 {{define "viewer"}}
-<div class="viewer" role="dialog" aria-label="Photo" data-id="{{.ID}}" tabindex="-1">
-  <div class="stage">
+<div class="viewer" role="dialog" aria-label="Photo" data-id="{{.Lead}}" tabindex="-1">
+  <div class="stage{{if .Alike}} stacked{{end}}">
     <button class="back" data-close>← Back</button>
     {{if .Total}}<span class="count">{{commas .Pos}} of {{commas .Total}}</span>{{end}}
     <div class="frame">
@@ -144,6 +145,7 @@
     </div>
     {{if .Prev}}<button class="step prev" hx-get="/view/{{.Prev}}?list={{q .List}}" hx-target="#viewer" aria-label="Photo before">‹</button>{{end}}
     {{if .Next}}<button class="step next" hx-get="/view/{{.Next}}?list={{q .List}}" hx-target="#viewer" aria-label="Next photo">›</button>{{end}}
+    {{if .Alike}}<nav class="alikes" aria-label="Photos that look alike"><span>{{len .Alike}} that look alike</span>{{range .Alike}}<button hx-get="/view/{{.ID}}?list={{q $.List}}" hx-target="#viewer"{{if eq .ID $.ID}} aria-current="true"{{end}} aria-label="Show this one"><img src="/thumb/{{.Hash}}?v=4" alt="">{{if .Fav}}<i>♥</i>{{end}}</button>{{end}}</nav>{{end}}
   </div>
   <aside>
     <h2 id="when">{{.When}}</h2>
@@ -160,11 +162,36 @@
       <textarea name="note" rows="3" placeholder="Write it here and you can search for it later" hx-post="/view/{{.ID}}/note" hx-trigger="input changed delay:700ms, change" hx-target="next .saved" hx-sync="this:queue last">{{.Note}}</textarea>
       <span class="saved" aria-live="polite"></span>
     </label>
-    <details class="fix"><summary>Is the date wrong?</summary>
-      <form hx-post="/view/{{.ID}}/date" hx-target="next .saved"><input type="date" name="date" value="{{.DateInput}}" aria-label="Correct date"> <button class="button">Change it</button></form><span class="saved" aria-live="polite"></span>
+    <details class="fix"{{if .Unsure}} open{{end}}><summary>{{if .Unsure}}Do you know when it was?{{else}}Is the date wrong?{{end}}</summary>
+      {{if .Unsure}}<p class="fine">The file is from {{.FileDate}}, but that may only be when it was copied.</p>
+      <form hx-post="/view/{{.ID}}/date" hx-target="next .saved">{{template "yearmonth"}} <button class="button">Save</button></form>
+      {{else}}<form hx-post="/view/{{.ID}}/date" hx-target="next .saved"><input type="date" name="date" value="{{.DateInput}}" aria-label="Correct date"> <button class="button">Change it</button></form>{{end}}<span class="saved" aria-live="polite"></span>
     </details>
   </aside>
 </div>{{end}}
+
+{{define "yearmonth"}}<input class="yearbox" name="year" type="number" min="1850" max="2100" placeholder="1987" required aria-label="Year"> <select name="month" aria-label="Month"><option value="">Any month</option>{{range $i, $m := months}}<option value="{{$i}}">{{$m}}</option>{{end}}</select>{{end}}
+
+{{define "unsure"}}{{template "top" .}}{{with .Body}}
+{{if .Here}}
+<p class="crumbs"><a class="button" href="/unsure">‹ Not sure when</a></p>
+<div class="found"><h1>{{.Here.Name}}<span class="label">{{plural .Here.Count "photo"}}</span></h1><span class="hint">{{.Here.Where}}</span></div>
+<form class="sheet whenform" method="post" action="/unsure/date"><input type="hidden" name="s" value="{{.Here.Source}}"><input type="hidden" name="at" value="{{.Here.Path}}">
+  <h2>When were these taken?</h2>
+  <p>A guess is fine. If they’re from different years, open them one at a time instead.</p>
+  <div class="actions">{{template "yearmonth"}}<button class="button main">Save for {{if eq .Here.Count 1}}this photo{{else}}all {{commas .Here.Count}}{{end}}</button></div>
+</form>
+<section id="results">{{template "results" .Results}}</section>
+{{else}}
+<div class="pagehead"><h1>Not sure when</h1><a class="button" href="/">All years</a></div>
+{{if .Said}}<div class="sheet small said" role="status"><p>{{.Said}}</p>{{if .CanUndo}}<form method="post" action="/unsure/undo"><button class="button">Undo that</button></form>{{end}}</div>{{end}}
+{{if .Folders}}<p class="hint">These photos don’t say when they were taken. Open a folder, and if you know about when it was, you can tell me for all of them at once.</p>
+<div class="shelf">{{range .Folders}}<a class="yearcard" href="/unsure?s={{.Source}}&at={{.Path}}">
+  <span class="cover n{{len .Covers}}">{{range .Covers}}<img src="/thumb/{{.}}?v=4" alt="" loading="lazy">{{end}}</span>
+  <strong>{{.Name}}</strong><span class="howmany">{{plural .Count "photo"}}{{with .Where}}, {{.}}{{end}}</span></a>{{end}}</div>
+{{if .More}}<p class="hint">And {{plural .More "smaller folder"}}. They’ll move up as you finish these.</p>{{end}}
+{{else}}<div class="empty"><p>Every photo has a date. Nothing to do here.</p></div>{{end}}
+{{end}}{{end}}{{template "bottom" .}}{{end}}
 
 {{define "newdate"}}Changed<h2 id="when" hx-swap-oob="true">{{.}}</h2>{{end}}
 
@@ -257,6 +284,7 @@
   <fieldset><legend>Size of the words</legend><div class="choices">
     <label><input type="radio" name="text" value=""{{if ne .Text "big"}} checked{{end}}> Normal</label>
     <label class="bigword"><input type="radio" name="text" value="big"{{if eq .Text "big"}} checked{{end}}> Bigger</label></div></fieldset>
+  <label class="check"><input type="checkbox" name="stack" value="1"{{if .Stack}} checked{{end}}> Show photos that look nearly the same as one</label>
   <label class="field">Folders on this computer to look in, one on each line<textarea name="folders" rows="4" spellcheck="false">{{.Folders}}</textarea></label>
   <label class="field">Private words. Any folder or picture with one of these in its name is left out<textarea name="words" rows="2" spellcheck="false">{{.Words}}</textarea></label>
   <label class="field">Folders left out, one on each line. Take a line away to bring that folder back<textarea name="leftout" rows="3" spellcheck="false">{{.LeftOut}}</textarea></label>

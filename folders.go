@@ -60,6 +60,7 @@ type Folder struct {
 	Count  int // photos in it and everything below
 	Covers []string
 	Subs   int
+	Where  string // only for the "Not sure when" page
 }
 
 func (f Folder) Link() string {
@@ -254,12 +255,20 @@ func (a *App) foldersPage(w http.ResponseWriter, r *http.Request) error {
 // inFolder finds photos lying directly in a folder. ok is false if q isn't one.
 func inFolder(q string) (Query, bool) {
 	rest, ok := strings.CutPrefix(q, "folder:")
+	unsure := false
+	if !ok {
+		rest, ok = strings.CutPrefix(q, "unsure:")
+		unsure = ok
+	}
 	id, dir, ok2 := strings.Cut(rest, ":")
 	source, err := strconv.ParseInt(id, 10, 64)
 	if !ok || !ok2 || err != nil {
 		return Query{}, false
 	}
 	query := Query{where: []string{"copies>0"}}
+	if unsure {
+		query.and("", "year=0")
+	}
 	if dir == "" {
 		query.and("", "id IN (SELECT photo_id FROM copies WHERE source_id=? AND INSTR(path,'/')=0)", source)
 	} else {

@@ -61,7 +61,10 @@ func (l *Library) Run(ctx context.Context) {
 	tick := time.NewTicker(2 * time.Second)
 	defer tick.Stop()
 	var lastPC time.Time
-	go l.slim(ctx)
+	go func() {
+		l.slim(ctx)
+		l.lookAgain(ctx)
+	}()
 	for {
 		l.checkDrives(ctx)
 		if time.Since(lastPC) > 10*time.Minute {
@@ -560,7 +563,7 @@ func (l *Library) take(id int64, f found, job *Job) (err error) {
 				return storeError{err}
 			}
 		}
-		out.OK = true
+		out.OK, out.Look = true, lookOf(m.Image)
 	}
 	if err := l.store.AddCopy(id, out); err != nil {
 		return storeError{err}

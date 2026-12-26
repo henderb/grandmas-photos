@@ -15,19 +15,38 @@ const (
 	rankFolder = 2 // a year or month in the file or folder name
 	rankName   = 3 // a full date in the file or folder name
 	rankCamera = 4 // the camera wrote it when the shutter clicked
+	rankGiven  = 8 // someone said when a whole folder was taken
 	rankPerson = 9 // someone corrected it
 )
 
 type Date struct {
 	time.Time
-	Rank     int
-	YearOnly bool
+	Rank      int
+	YearOnly  bool
+	MonthOnly bool
 }
 
 func (d Date) Taken() string { return d.Format("2006-01-02T15:04:05") }
-func (d Date) MD() int {
-	if d.YearOnly {
+
+// Unsure is when all we have is the file's own date, which is often just when
+// it was copied, downloaded or scanned.
+func (d Date) Unsure() bool { return d.Rank <= rankEdited }
+
+// OnShelf is the year it's filed under, or 0 if we're not sure enough.
+func (d Date) OnShelf() int {
+	if d.Unsure() {
 		return 0
+	}
+	return d.Year()
+}
+
+// MD is month*100 + day, with 0 for what isn't known.
+func (d Date) MD() int {
+	switch {
+	case d.YearOnly || d.Unsure():
+		return 0
+	case d.MonthOnly:
+		return int(d.Month()) * 100
 	}
 	return int(d.Month())*100 + d.Day()
 }
@@ -86,6 +105,7 @@ type guess struct {
 // guessDate reads the file name first, then its folders, deepest first:
 // "Old albums 1990-2005/1997 Hawaii/scan3.jpg" is from 1997.
 func guessDate(rel string) guess {
+	rel = userFolder.ReplaceAllString(rel, "")
 	folders := strings.Split(path.Dir(rel), "/")
 	base := path.Base(rel)
 	g := readName(strings.TrimSuffix(base, path.Ext(base)), true)
@@ -128,6 +148,7 @@ var (
 	shortYear   = regexp.MustCompile(`(?:^|[^a-z0-9])'(\d\d)(?:[^\d's]|$)`)
 	shortTens   = regexp.MustCompile(`(?:^|[^\da-z])'?([3-9]0)'?s(?:[^a-z]|$)`)
 	someonesAge = regexp.MustCompile(`\b(?:his|her|their|my|your|our)\b`)
+	userFolder  = regexp.MustCompile(`(?i)^[a-z]:/users/[^/]+/`) // "jane1945" is a person
 	digits      = regexp.MustCompile(`\d+`)
 
 	// Years that aren't when the photo was taken.

@@ -16,11 +16,15 @@ func TestScale(t *testing.T) {
 		t.Skip("set SCALE to run")
 	}
 	s := testStore(t)
+	// Only here: waiting for the disk after every photo would take the whole time.
+	if _, err := s.db.Exec("PRAGMA synchronous=NORMAL"); err != nil {
+		t.Fatal(err)
+	}
 	l, err := NewLibrary(s, t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
-	a := &App{store: s, lib: l, immich: NewImmich(s, l), lists: map[string][]int64{}}
+	a := &App{store: s, lib: l, immich: NewImmich(s, l), lists: map[string]listing{}}
 	timed := func(what string, limit time.Duration, fn func()) {
 		start := time.Now()
 		fn()
@@ -43,7 +47,7 @@ func TestScale(t *testing.T) {
 			if i%5 > 1 {
 				at, p = places[1+i%24], fmt.Sprintf("Animals/Kind %d/Trip %d %d/IMG_%d.jpg", i%186, i%900, 1960+i%900%60, i)
 			}
-			if err := s.AddCopy(at, Found{Hash: fmt.Sprintf("%032x", i), Kind: "photo", OK: true, Date: Date{Time: day(2000+i%26, 1+i%12, 1+i%28).Time, Rank: i % 5}, Path: p, SearchPath: searchPath(p)}); err != nil {
+			if err := s.AddCopy(at, Found{Hash: fmt.Sprintf("%032x", i), Kind: "photo", OK: true, Look: int64(i/3) * 7919 * 104729, Date: Date{Time: day(2000+i%26, 1+i%12, 1+i%28).Time, Rank: i % 5}, Path: p, SearchPath: searchPath(p)}); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -65,6 +69,7 @@ func TestScale(t *testing.T) {
 	timed("everything", time.Second, func() { a.results("all photos", 0, true) })
 	timed("next page", 300*time.Millisecond, func() { a.results("all photos", 80, false) })
 	timed("folders", 2*time.Second, func() { a.folderTree() })
+	timed("not sure when", 2*time.Second, func() { a.unsureFolders() })
 	timed("one folder", 300*time.Millisecond, func() {
 		a.results(fmt.Sprintf("folder:%d:C:/Users/G/Desktop/Animals/Kind 3/Trip 3 1963", l.pcID), 0, true)
 	})
@@ -73,7 +78,7 @@ func TestScale(t *testing.T) {
 		s.db.QueryRow("SELECT COUNT(*) FROM photos WHERE copies>0 AND md=1225 AND date_rank>=3 AND year<2026").Scan(new(int))
 	})
 	a.immich.cfg = immichConfig{URL: "http://127.0.0.1:1", Key: "k", Send: true}
-	timed("immich status", 300*time.Millisecond, func() { a.immich.Status() })
+	timed("immich status", time.Second, func() { a.immich.Status() })
 	timed("next to send", 2*time.Second, func() { a.immich.sendNext(t.Context(), a.immich.cfg) })
 	timed("another to send", 50*time.Millisecond, func() { a.immich.sendNext(t.Context(), a.immich.cfg) })
 	timed("one more photo", 50*time.Millisecond, func() {

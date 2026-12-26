@@ -226,10 +226,10 @@ func TestBestDate(t *testing.T) {
 		{none, none, "WhatsApp/IMG-20190704-WA0001.jpg", "2019-07-04T00:00:00", 704},
 		{none, none, "x/20180102_030405.jpg", "2018-01-02T00:00:00", 102},
 		{none, none, "Old albums 1990-2005/1997 Hawaii/scan3.jpg", "1997-07-01T00:00:00", 0},
-		{none, none, "1998 to 2015 Pictures/a.jpg", "2020-03-04T05:06:07", 304},
+		{none, none, "1998 to 2015 Pictures/a.jpg", "2020-03-04T05:06:07", 0},
 		{none, none, "1998 to 2015 Pictures/2004/a.jpg", "2004-07-01T00:00:00", 0},
 		{none, file, "2020 trip/a.jpg", "2020-03-04T05:06:07", 304},
-		{none, none, "misc/DSC02009.jpg", "2020-03-04T05:06:07", 304},
+		{none, none, "misc/DSC02009.jpg", "2020-03-04T05:06:07", 0},
 	} {
 		d := bestDate(c.original, c.edited, c.path, file)
 		if d.Taken() != c.want || d.MD() != c.md {
@@ -240,51 +240,53 @@ func TestBestDate(t *testing.T) {
 
 func TestGuessDate(t *testing.T) {
 	for path, want := range map[string]guess{
-		"Christmas 1998.jpg":               {1998, 1998, 12, 25, true},
-		"Christmas1998 (3).jpg":            {1998, 1998, 12, 25, true},
-		"misc/Dad fishing 1965 003.jpg":    {1965, 1965, 0, 0, false},
-		"misc/1987-003.jpg":                {1987, 1987, 0, 0, false},
-		"12-25-98 tree.jpg":                {1998, 1998, 12, 25, false},
-		"7.4.03/a.jpg":                     {2003, 2003, 7, 4, false},
-		"07-04-2003.jpg":                   {2003, 2003, 7, 4, false},
-		"July 4, 1976 parade.jpg":          {1976, 1976, 7, 4, false},
-		"25 Dec 1998.jpg":                  {1998, 1998, 12, 25, false},
-		"June 1987/scan3.jpg":              {1987, 1987, 6, 0, false},
-		"June 87/scan3.jpg":                {1987, 1987, 6, 0, false},
-		"1987 June/scan3.jpg":              {1987, 1987, 6, 0, false},
-		"1987-06/scan3.jpg":                {1987, 1987, 6, 0, false},
-		"6-1987/scan3.jpg":                 {1987, 1987, 6, 0, false},
-		"2019/07/IMG_2001.jpg":             {2019, 2019, 7, 0, false},
-		"2019/07 July/x.jpg":               {2019, 2019, 7, 0, false},
-		"1998/Christmas/x.jpg":             {1998, 1998, 12, 25, true},
-		"Reunion '87/x.jpg":                {1987, 1987, 0, 0, false},
-		"Reunion ’05/x.jpg":                {2005, 2005, 0, 0, false},
-		"1980s/x.jpg":                      {1980, 1989, 0, 0, false},
-		"the 70's/x.jpg":                   {1970, 1979, 0, 0, false},
-		"1980s/Hawaii 1983.jpg":            {1983, 1983, 0, 0, false},
-		"1998-99 school/x.jpg":             {1998, 1999, 0, 0, false},
-		"2001 to 2020 Photos/x.jpg":        {},
-		"2024 Photos/x.jpg":                {2024, 2024, 0, 0, false},
-		"2001 to 2020 Photos/2004/x.jpg":   {2004, 2004, 0, 0, false},
-		"2001 to 2020 Photos/Mom 1961.jpg": {1961, 1961, 0, 0, false},
+		"Christmas 1998.jpg":                    {1998, 1998, 12, 25, true},
+		"Christmas1998 (3).jpg":                 {1998, 1998, 12, 25, true},
+		"misc/Dad fishing 1965 003.jpg":         {1965, 1965, 0, 0, false},
+		"misc/1987-003.jpg":                     {1987, 1987, 0, 0, false},
+		"12-25-98 tree.jpg":                     {1998, 1998, 12, 25, false},
+		"7.4.03/a.jpg":                          {2003, 2003, 7, 4, false},
+		"07-04-2003.jpg":                        {2003, 2003, 7, 4, false},
+		"July 4, 1976 parade.jpg":               {1976, 1976, 7, 4, false},
+		"25 Dec 1998.jpg":                       {1998, 1998, 12, 25, false},
+		"June 1987/scan3.jpg":                   {1987, 1987, 6, 0, false},
+		"June 87/scan3.jpg":                     {1987, 1987, 6, 0, false},
+		"1987 June/scan3.jpg":                   {1987, 1987, 6, 0, false},
+		"1987-06/scan3.jpg":                     {1987, 1987, 6, 0, false},
+		"6-1987/scan3.jpg":                      {1987, 1987, 6, 0, false},
+		"2019/07/IMG_2001.jpg":                  {2019, 2019, 7, 0, false},
+		"2019/07 July/x.jpg":                    {2019, 2019, 7, 0, false},
+		"1998/Christmas/x.jpg":                  {1998, 1998, 12, 25, true},
+		"Reunion '87/x.jpg":                     {1987, 1987, 0, 0, false},
+		"Reunion ’05/x.jpg":                     {2005, 2005, 0, 0, false},
+		"1980s/x.jpg":                           {1980, 1989, 0, 0, false},
+		"the 70's/x.jpg":                        {1970, 1979, 0, 0, false},
+		"1980s/Hawaii 1983.jpg":                 {1983, 1983, 0, 0, false},
+		"1998-99 school/x.jpg":                  {1998, 1999, 0, 0, false},
+		"2001 to 2020 Photos/x.jpg":             {},
+		"2024 Photos/x.jpg":                     {2024, 2024, 0, 0, false},
+		"2001 to 2020 Photos/2004/x.jpg":        {2004, 2004, 0, 0, false},
+		"2001 to 2020 Photos/Mom 1961.jpg":      {1961, 1961, 0, 0, false},
+		"C:/Users/jane1945/Pictures/1972/a.jpg": {1972, 1972, 0, 0, false},
 		// Not dates.
-		"IMG_1987.jpg":             {},
-		"DSC1998.jpg":              {},
-		"100_1954.jpg":             {},
-		"P1010023.jpg":             {},
-		"Scan 1965.jpg":            {},
-		"Picture 2004.jpg":         {},
-		"sunset 1920x1080.jpg":     {},
-		"Recipes 1997 items/x.jpg": {},
-		"1957 Chevy.jpg":           {},
-		"1912 Oak Street.jpg":      {},
-		"House built in 1912.jpg":  {},
-		"Aunt June.jpg":            {},
-		"June 12.jpg":              {},
-		"Grandpa in his 80s/x.jpg": {},
-		"3-D pics/a 1_2_03.jpg":    {},
-		"Zoo 186 folders/lion.jpg": {},
-		"02-30-1999x/a.jpg":        {1999, 1999, 0, 0, false},
+		"C:/Users/jane1945/Pictures/a.jpg": {},
+		"IMG_1987.jpg":                     {},
+		"DSC1998.jpg":                      {},
+		"100_1954.jpg":                     {},
+		"P1010023.jpg":                     {},
+		"Scan 1965.jpg":                    {},
+		"Picture 2004.jpg":                 {},
+		"sunset 1920x1080.jpg":             {},
+		"Recipes 1997 items/x.jpg":         {},
+		"1957 Chevy.jpg":                   {},
+		"1912 Oak Street.jpg":              {},
+		"House built in 1912.jpg":          {},
+		"Aunt June.jpg":                    {},
+		"June 12.jpg":                      {},
+		"Grandpa in his 80s/x.jpg":         {},
+		"3-D pics/a 1_2_03.jpg":            {},
+		"Zoo 186 folders/lion.jpg":         {},
+		"02-30-1999x/a.jpg":                {1999, 1999, 0, 0, false},
 	} {
 		if got := guessDate(path); got != want {
 			t.Errorf("%s: %+v, want %+v", path, got, want)
@@ -322,14 +324,14 @@ func TestRedate(t *testing.T) {
 	defer s.Close()
 	check := func(id int64, want string, rank int) {
 		t.Helper()
-		if p, err := s.Photo(id); err != nil || whenText(p) != want || p.DateRank != rank || p.Year != parseTaken(p).Year() {
+		if p, err := s.Photo(id); err != nil || whenText(p) != want || p.DateRank != rank || p.Year != p.Date().OnShelf() {
 			t.Errorf("photo %d: %s (rank %d, year %d), want %s; %v", id, whenText(p), p.DateRank, p.Year, want, err)
 		}
 	}
 	check(1, "Probably December 1998", rankFolder)
 	check(2, "Around 1987", rankFolder)
 	check(3, "Tuesday, May 6, 2014", rankCamera) // until we can read it again
-	check(5, "Probably March 2026", rankFile)
+	check(5, "Not sure when", rankFile)
 	check(6, "Tuesday, May 6, 2014", rankPerson)
 	for _, c := range func() []Copy { c, _ := s.copyRows("1=1"); return c }() {
 		if again := c.PhotoID == 3 || c.PhotoID == 4; again != (c.Mtime == 0) {

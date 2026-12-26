@@ -83,6 +83,13 @@ CREATE INDEX copies_photo ON copies(photo_id);
 `, `
 -- Version 1 drew iPhone photos in the wrong colors. Read them again.
 UPDATE copies SET mtime=0 WHERE LOWER(path) LIKE '%.heic' OR LOWER(path) LIKE '%.heif';
+`, `
+-- A fingerprint of how each photo looks, to stack shots that are nearly the same.
+ALTER TABLE photos ADD COLUMN look INTEGER NOT NULL DEFAULT 0;
+-- Year 0 is the "Not sure when" shelf: all we have is the file's own date.
+UPDATE photos SET year=0, md=0 WHERE date_rank<=1;
+-- Videos say when they were filmed, which we never looked at before.
+UPDATE copies SET mtime=0 WHERE photo_id IN (SELECT id FROM photos WHERE kind='video' AND date_rank<=1);
 `}
 
 // remembered keeps the answer to a question that means going through every
@@ -146,7 +153,10 @@ type Photo struct {
 }
 
 func (p Photo) Date() Date {
-	return Date{Time: parseTaken(p), Rank: p.DateRank, YearOnly: p.MD == 0}
+	d := Date{Time: parseTaken(p), Rank: p.DateRank}
+	d.YearOnly = p.MD == 0 && !d.Unsure()
+	d.MonthOnly = p.MD > 0 && p.MD%100 == 0
+	return d
 }
 
 type Copy struct {
@@ -515,7 +525,10 @@ func (s *Store) StickStats(pc int64) (map[int64]*SourceStats, error) {
 				st = &SourceStats{From: c.year, To: c.year}
 				out[source] = st
 			}
-			st.From, st.To = min(st.From, c.year), max(st.To, c.year)
+			if c.year > 0 && (st.From == 0 || c.year < st.From) {
+				st.From = c.year
+			}
+			st.To = max(st.To, c.year)
 			if video {
 				st.Videos++
 			} else {
@@ -585,6 +598,7 @@ func (s *Store) everyCopy(where string, fn func(f []string), fields ...string) e
 }
 
 func atoi(s string) int64 { n, _ := strconv.ParseInt(s, 10, 64); return n }
+func itoa(n int) string   { return strconv.Itoa(n) }
 
 func (s *Store) strings(q string, args ...any) ([]string, error) {
 	rows, err := s.db.Query(q, args...)
@@ -705,6 +719,7 @@ func (s *Store) CopiesFor(photoIDs []int64) (map[int64][]Copy, error) {
 type Found struct {
 	Hash, Kind string
 	Date       Date
+	Look       int64
 	Scanned    time.Time // the scanner's own date, if a scanner made it
 	W, H       int
 	OK         bool
@@ -722,8 +737,8 @@ func (s *Store) AddCopy(sourceID int64, f Found) error {
 	return s.tx(func(tx *sql.Tx) error {
 		p, err := scanPhoto(tx.QueryRow("SELECT "+photoCols+" FROM photos WHERE hash=?", f.Hash))
 		if err == sql.ErrNoRows {
-			_, err = tx.Exec("INSERT INTO photos(hash,kind,taken,date_rank,year,md,w,h,ok,place,note,words) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
-				f.Hash, f.Kind, f.Date.Taken(), f.Date.Rank, f.Date.Year(), f.Date.MD(), f.W, f.H, f.OK, f.Place, f.Caption,
+			_, err = tx.Exec("INSERT INTO photos(hash,kind,taken,date_rank,year,md,w,h,ok,place,note,look,words) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+				f.Hash, f.Kind, f.Date.Taken(), f.Date.Rank, f.Date.OnShelf(), f.Date.MD(), f.W, f.H, f.OK, f.Place, f.Caption, f.Look,
 				addWords("", f.Place, f.Caption, f.SearchPath))
 			if err != nil {
 				return err
@@ -746,7 +761,7 @@ func (s *Store) AddCopy(sourceID int64, f Found) error {
 				was.Rank = -1
 			}
 			if better(f.Date, was) {
-				if _, err = tx.Exec("UPDATE photos SET taken=?, date_rank=?, year=?, md=? WHERE id=?", f.Date.Taken(), f.Date.Rank, f.Date.Year(), f.Date.MD(), p.ID); err != nil {
+				if _, err = tx.Exec("UPDATE photos SET taken=?, date_rank=?, year=?, md=? WHERE id=?", f.Date.Taken(), f.Date.Rank, f.Date.OnShelf(), f.Date.MD(), p.ID); err != nil {
 					return err
 				}
 			}
@@ -822,7 +837,7 @@ func (s *Store) reword(id int64, change func(*Photo)) error {
 
 func (s *Store) SetDate(id int64, d Date) error {
 	defer s.version.Add(1)
-	_, err := s.db.Exec("UPDATE photos SET taken=?, date_rank=?, year=?, md=? WHERE id=?", d.Taken(), d.Rank, d.Year(), d.MD(), id)
+	_, err := s.db.Exec("UPDATE photos SET taken=?, date_rank=?, year=?, md=? WHERE id=?", d.Taken(), d.Rank, d.OnShelf(), d.MD(), id)
 	return err
 }
 
@@ -894,7 +909,7 @@ func (s *Store) redate() error {
 	defer s.version.Add(1)
 	err = s.tx(func(tx *sql.Tx) error {
 		for id, d := range changed {
-			if _, err := tx.Exec("UPDATE photos SET taken=?, date_rank=?, year=?, md=? WHERE id=?", d.Taken(), d.Rank, d.Year(), d.MD(), id); err != nil {
+			if _, err := tx.Exec("UPDATE photos SET taken=?, date_rank=?, year=?, md=? WHERE id=?", d.Taken(), d.Rank, d.OnShelf(), d.MD(), id); err != nil {
 				return err
 			}
 		}
@@ -917,7 +932,8 @@ type YearCount struct {
 	Covers      []string
 }
 
-// YearShelf adds a few cover pictures to each year, favorites first.
+// YearShelf counts each year's photos and picks a few covers, favorites first.
+// Year 0, at the end, is the ones we're not sure about.
 func (s *Store) YearShelf() ([]YearCount, error) {
 	return s.shelf.get(s, func() ([]YearCount, error) {
 		rows, err := s.db.Query(`SELECT year, COUNT(*),

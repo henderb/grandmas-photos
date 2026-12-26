@@ -70,6 +70,10 @@ summary::-webkit-details-marker{display:none}
 .cover.n1{grid-template:1fr/1fr}.cover.n1 img{grid-row:auto}
 .cover.n2{grid-template:1fr/2fr 1fr}.cover.n2 img{grid-row:auto}
 .yearcard strong{display:block;padding:.3rem .3rem 0;font-size:1.15rem;line-height:1.25;color:var(--ink);overflow-wrap:anywhere}
+.whenform .actions{align-items:center}
+.yearbox{width:6.5rem}
+.yearbox,.yearbox+select{min-height:3rem;padding:.3rem .7rem;font:inherit;border:2px solid var(--line);border-radius:.5rem;background:#fff}
+.said{display:flex;flex-wrap:wrap;align-items:center;gap:1rem}
 .howmany{padding:0 .3rem}
 .onstick{display:flex;align-items:center;gap:.5rem;padding-top:.5rem}
 .gap{margin-top:2rem}
@@ -86,6 +90,8 @@ summary::-webkit-details-marker{display:none}
 .tile .name{position:absolute;inset:auto 0 0;padding:.3rem .6rem;background:#101715cc;color:#fff;font-size:1rem;line-height:1.3;text-align:left;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .tile .on{position:absolute;left:.4rem;top:.4rem;padding:.15rem .25rem;border-radius:.4rem;background:#fffffff0}
 .tile .on .stick{width:3.1rem;height:1.4rem}
+.tile .alike{position:absolute;right:.4rem;bottom:.4rem;padding:.1rem .7rem;border-radius:1rem;background:#101715d9;color:#fff;font-weight:700;font-size:.95rem}
+.tile .alike:has(+.name){bottom:2.3rem}
 .tile .heart{position:absolute;right:.45rem;top:.35rem;width:1.8rem;height:1.8rem;line-height:1.8rem;border-radius:50%;background:#fff;color:var(--rose);font-size:1.1rem}
 .tile .play{position:absolute;inset:0;margin:auto;width:3.4rem;height:3.4rem;line-height:3.4rem;border-radius:50%;background:#fffffff0;color:var(--ink);font-size:1.5rem;padding-left:.2rem}
 .tile .nopic{color:var(--soft);font-weight:600}
@@ -101,6 +107,13 @@ body.looking{overflow:hidden}
 .frame .nopic{color:#fff;font-size:1.3rem;padding:3rem}
 .frame.zoomed{display:block;cursor:grab}
 .frame.zoomed img{width:auto;height:auto;max-width:none;min-width:200%}
+.stacked .frame{bottom:7.2rem}
+.alikes{position:absolute;inset:auto 0 0;height:7.2rem;display:flex;align-items:center;gap:.6rem;padding:0 1rem;overflow-x:auto;color:#fff}
+.alikes span{flex:none;max-width:7rem;font-weight:650;line-height:1.25}
+.alikes button{position:relative;flex:none;height:5.6rem;padding:0;border:4px solid transparent;border-radius:.6rem;background:none;cursor:pointer;overflow:hidden}
+.alikes button[aria-current]{border-color:#ffd34d}
+.alikes img{display:block;height:100%;border-radius:.3rem}
+.alikes i{position:absolute;right:.3rem;top:.1rem;color:#fff;font-style:normal;text-shadow:0 0 4px #000}
 .back,.count{position:absolute;top:1rem;z-index:2}
 .back{left:1rem;min-height:3rem;padding:.4rem 1.4rem;border:0;border-radius:.6rem;background:#fff;font-weight:700;font-size:1.15rem;cursor:pointer}
 .count{right:1rem;padding:.3rem .9rem;border-radius:.6rem;background:#101715cc;color:#fff}

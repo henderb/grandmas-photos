@@ -91,6 +91,9 @@ func TestVersion1PreviewsAreRedone(t *testing.T) {
 		s.AddCopy(src.ID, Found{Hash: p, Kind: "photo", Date: day(2020, 1, 1), Path: p, Mtime: 5})
 	}
 	s.SetNote(1, "keep me")
+	if _, err := s.db.Exec("ALTER TABLE photos DROP COLUMN look"); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := s.db.Exec("PRAGMA user_version = 1"); err != nil {
 		t.Fatal(err)
 	}
